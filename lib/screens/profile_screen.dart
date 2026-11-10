@@ -45,7 +45,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     try {
       if (_isSignUpMode) {
-        await supabase.auth.signUp(email: email, password: password);
+        final res = await supabase.auth.signUp(email: email, password: password);
+        if (res.user != null) {
+          // Upewniamy się, że wiersz w tabeli profiles istnieje od momentu rejestracji!
+          await supabase.from('profiles').upsert({
+            'id': res.user!.id,
+            'username': email.split('@').first,
+            'total_points': 0,
+          });
+        }
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Konto zostało pomyślnie utworzone!')),
@@ -83,12 +91,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<Map<String, dynamic>> _fetchUserData(String userId) async {
-    final profile = await supabase
+    // 1. Pobieramy profil lub tworzymy go, jeśli jeszcze go nie było
+    var profile = await supabase
         .from('profiles')
         .select()
         .eq('id', userId)
         .maybeSingle();
 
+    if (profile == null) {
+      await supabase.from('profiles').upsert({
+        'id': userId,
+        'total_points': 0,
+      });
+      profile = await supabase
+          .from('profiles')
+          .select()
+          .eq('id', userId)
+          .maybeSingle();
+    }
+
+    // 2. Pobieramy podejścia do quizów
     final attempts = await supabase
         .from('user_quiz_attempts')
         .select('score, total_questions')
@@ -214,159 +236,166 @@ class _ProfileScreenState extends State<ProfileScreen> {
         final int accuracy = snapshot.data?['averageAccuracy'] ?? 0;
         final rank = _calculateRank(points);
 
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            // 1. Zmodernizowana karta Odznaki Ratowniczej (Gradient + Tarcza)
-            Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: rank['gradient'] as List<Color>,
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: [
-                  BoxShadow(
-                    color: (rank['gradient'][0] as Color).withOpacity(0.35),
-                    blurRadius: 12,
-                    offset: const Offset(0, 6),
+        // Dodano RefreshIndicator - przeciągnij palcem w dół, by odświeżyć punkty!
+        return RefreshIndicator(
+          onRefresh: () async {
+            setState(() {});
+          },
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            physics: const AlwaysScrollableScrollPhysics(),
+            children: [
+              // 1. Zmodernizowana karta Odznaki Ratowniczej (Gradient + Tarcza)
+              Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: rank['gradient'] as List<Color>,
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
                   ),
-                ],
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  children: [
-                    // Nagłówek karty z numerem poziomu
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: rank['badgeColor'] as Color,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            'STOPIEŃ ${rank['level']} / 5',
-                            style: TextStyle(
-                              color: rank['badgeTextColor'] as Color,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 11,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                        ),
-                        Text(
-                          '$points PKT',
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 16),
-
-                    // Centralna ikona odznaki w świetlistym okręgu
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Colors.white.withOpacity(0.15),
-                        border: Border.all(color: Colors.white.withOpacity(0.3), width: 2),
-                      ),
-                      child: Icon(
-                        rank['icon'] as IconData,
-                        size: 46,
-                        color: Colors.white,
-                      ),
-                    ),
-
-                    const SizedBox(height: 14),
-
-                    // Tytuł stopnia
-                    Text(
-                      rank['title'],
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 19,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
-                        letterSpacing: 0.3,
-                      ),
-                    ),
-
-                    const SizedBox(height: 4),
-
-                    Text(
-                      user.email ?? '',
-                      style: const TextStyle(color: Colors.white70, fontSize: 13),
-                    ),
-
-                    const SizedBox(height: 18),
-
-                    // Dopracowany pasek postępu
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: LinearProgressIndicator(
-                        value: (rank['progress'] as double).clamp(0.0, 1.0),
-                        backgroundColor: Colors.white.withOpacity(0.2),
-                        color: Colors.white,
-                        minHeight: 8,
-                      ),
-                    ),
-
-                    const SizedBox(height: 8),
-
-                    // Opis następnego celu
-                    Text(
-                      rank['next'],
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Colors.white,
-                        fontWeight: FontWeight.w500,
-                      ),
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: [
+                    BoxShadow(
+                      color: (rank['gradient'][0] as Color).withOpacity(0.35),
+                      blurRadius: 12,
+                      offset: const Offset(0, 6),
                     ),
                   ],
                 ),
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    children: [
+                      // Nagłówek karty z numerem poziomu
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: rank['badgeColor'] as Color,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              'STOPIEŃ ${rank['level']} / 5',
+                              style: TextStyle(
+                                color: rank['badgeTextColor'] as Color,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 11,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '$points PKT',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 16),
+
+                      // Centralna ikona odznaki w świetlistym okręgu
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Colors.white.withOpacity(0.15),
+                          border: Border.all(color: Colors.white.withOpacity(0.3), width: 2),
+                        ),
+                        child: Icon(
+                          rank['icon'] as IconData,
+                          size: 46,
+                          color: Colors.white,
+                        ),
+                      ),
+
+                      const SizedBox(height: 14),
+
+                      // Tytuł stopnia
+                      Text(
+                        rank['title'],
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                          letterSpacing: 0.3,
+                        ),
+                      ),
+
+                      const SizedBox(height: 4),
+
+                      Text(
+                        user.email ?? '',
+                        style: const TextStyle(color: Colors.white70, fontSize: 13),
+                      ),
+
+                      const SizedBox(height: 18),
+
+                      // Dopracowany pasek postępu
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: LinearProgressIndicator(
+                          value: (rank['progress'] as double).clamp(0.0, 1.0),
+                          backgroundColor: Colors.white.withOpacity(0.2),
+                          color: Colors.white,
+                          minHeight: 8,
+                        ),
+                      ),
+
+                      const SizedBox(height: 8),
+
+                      // Opis następnego celu
+                      Text(
+                        rank['next'],
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.white,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ),
 
-            const SizedBox(height: 20),
+              const SizedBox(height: 20),
 
-            // 2. Kafelki ze statystykami
-            Row(
-              children: [
-                Expanded(child: _buildStatBox('Zebrane punkty', '$points', Icons.star_rounded, Colors.amber.shade700)),
-                const SizedBox(width: 8),
-                Expanded(child: _buildStatBox('Rozwiązane quizy', '$totalQuizzes', Icons.quiz_outlined, Colors.blue.shade700)),
-                const SizedBox(width: 8),
-                Expanded(child: _buildStatBox('Średnia skuteczność', '$accuracy%', Icons.track_changes_rounded, Colors.green.shade700)),
-              ],
-            ),
-
-            const SizedBox(height: 30),
-
-            // Przycisk wylogowania
-            OutlinedButton.icon(
-              onPressed: _isLoading ? null : _handleSignOut,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.red.shade700,
-                side: BorderSide(color: Colors.red.shade200),
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              // 2. Kafelki ze statystykami
+              Row(
+                children: [
+                  Expanded(child: _buildStatBox('Zebrane punkty', '$points', Icons.star_rounded, Colors.amber.shade700)),
+                  const SizedBox(width: 8),
+                  Expanded(child: _buildStatBox('Rozwiązane quizy', '$totalQuizzes', Icons.quiz_outlined, Colors.blue.shade700)),
+                  const SizedBox(width: 8),
+                  Expanded(child: _buildStatBox('Średnia skuteczność', '$accuracy%', Icons.track_changes_rounded, Colors.green.shade700)),
+                ],
               ),
-              icon: const Icon(Icons.logout, size: 20),
-              label: _isLoading
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Text('Wyloguj się', style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-          ],
+
+              const SizedBox(height: 30),
+
+              // Przycisk wylogowania
+              OutlinedButton.icon(
+                onPressed: _isLoading ? null : _handleSignOut,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.red.shade700,
+                  side: BorderSide(color: Colors.red.shade200),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                icon: const Icon(Icons.logout, size: 20),
+                label: _isLoading
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Text('Wyloguj się', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
         );
       },
     );

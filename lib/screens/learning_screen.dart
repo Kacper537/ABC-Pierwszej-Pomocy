@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import '../config/supabase_config.dart';
 
 class LearningScreen extends StatelessWidget {
@@ -7,7 +8,8 @@ class LearningScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<List<Map<String, dynamic>>>(
-      future: supabase.from('learning_articles').select(),
+      // Pobieramy artykuły posortowane według id
+      future: supabase.from('learning_articles').select().order('id', ascending: true),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator());
@@ -29,36 +31,41 @@ class LearningScreen extends StatelessWidget {
             return Card(
               elevation: 2,
               margin: const EdgeInsets.only(bottom: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
               child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 leading: CircleAvatar(
-                  backgroundColor: Colors.red.shade100,
-                  child: Icon(Icons.menu_book, color: Colors.red.shade700),
+                  backgroundColor: Colors.red.shade50,
+                  radius: 22,
+                  child: Text(
+                    '${index + 1}',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.red.shade700,
+                      fontSize: 16,
+                    ),
+                  ),
                 ),
                 title: Text(
                   article['title'] ?? '',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                 ),
-                subtitle: Text(
-                  article['short_description'] ?? '',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                subtitle: Padding(
+                  padding: const EdgeInsets.only(top: 4.0),
+                  child: Text(
+                    article['short_description'] ?? '',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13, color: Colors.black54),
+                  ),
                 ),
-                trailing: const Icon(Icons.chevron_right),
+                trailing: const Icon(Icons.arrow_forward_ios, size: 16, color: Colors.black38),
                 onTap: () {
-                  showDialog(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      title: Text(article['title']),
-                      content: SingleChildScrollView(
-                        child: Text(article['content'] ?? ''),
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(ctx),
-                          child: const Text('Zamknij'),
-                        ),
-                      ],
+                  // Otwieramy pełny ekran z treścią artykułu
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => ArticleDetailScreen(article: article),
                     ),
                   );
                 },
@@ -67,6 +74,38 @@ class LearningScreen extends StatelessWidget {
           },
         );
       },
+    );
+  }
+}
+
+
+class ArticleDetailScreen extends StatelessWidget {
+  final Map<String, dynamic> article;
+
+  const ArticleDetailScreen({super.key, required this.article});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          article['title'] ?? 'Artykuł',
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+        ),
+        backgroundColor: Colors.red.shade700,
+        foregroundColor: Colors.white,
+      ),
+      body: Markdown(
+        data: article['content'] ?? '',
+        padding: const EdgeInsets.all(18),
+        styleSheet: MarkdownStyleSheet(
+          h1: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.black87),
+          h2: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.red.shade800),
+          p: const TextStyle(fontSize: 15, height: 1.5, color: Colors.black87),
+          listBullet: TextStyle(fontSize: 15, color: Colors.red.shade700),
+          strong: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black),
+        ),
+      ),
     );
   }
 }
