@@ -288,6 +288,7 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
           'is_successful': isSuccess,
           'path_taken': _pathTaken,
           'ai_feedback': _aiFeedback,
+          'score': _finalScore,
         });
 
         if (mounted) {

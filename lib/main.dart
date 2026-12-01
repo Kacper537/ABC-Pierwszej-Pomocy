@@ -30,6 +30,16 @@ class FirstAidApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
+      builder: (context, child) {
+        return Container(
+          color: const Color(0xFFE2E8F0), // neutralne tło po bokach na desktopie
+          alignment: Alignment.center,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 450),
+            child: ClipRect(child: child!),
+          ),
+        );
+      },
       home: const MainNavigationScreen(),
     );
   }

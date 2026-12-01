@@ -155,6 +155,9 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
   void _showSummaryDialog() {
     final total = _questions.length;
     final percentage = (total > 0) ? ((_score / total) * 100).round() : 0;
+    final bool isGoodScore = _score > 8;
+    final Color resultColor =
+        isGoodScore ? Colors.green.shade700 : Colors.red.shade700;
 
     showDialog(
       context: context,
@@ -165,11 +168,20 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.check_circle_outline, size: 60, color: Colors.red),
+            Icon(
+              isGoodScore ? Icons.check_circle_outline : Icons.highlight_off,
+              size: 64,
+              color: resultColor,
+            ),
             const SizedBox(height: 16),
             Text(
               '$_score / $total punktów ($percentage%)',
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+                color: resultColor,
+              ),
             ),
           ],
         ),
@@ -182,6 +194,10 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
             child: const Text('Zakończ'),
           ),
           ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: resultColor,
+              foregroundColor: Colors.white,
+            ),
             onPressed: () {
               Navigator.pop(ctx);
               setState(() {
@@ -217,7 +233,7 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
     }
 
     final currentQuestion = _questions[_currentIndex];
-    final answers = (currentQuestion['answers'] as List? ?? []);
+    final List<dynamic> answers = (currentQuestion['answers'] as List? ?? []);
 
     return Scaffold(
       appBar: AppBar(
@@ -238,7 +254,10 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
                 const SizedBox(width: 4),
                 Text(
                   '$_timeLeft s',
-                  style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
                 ),
               ],
             ),
@@ -255,120 +274,167 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
               color: Colors.red.shade700,
               backgroundColor: Colors.grey.shade200,
             ),
-            const SizedBox(height: 16),
-            Card(
-              elevation: 2,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-              child: Padding(
-                padding: const EdgeInsets.all(16.0),
+            const SizedBox(height: 12),
+            Expanded(
+              child: SingleChildScrollView(
+                key: ValueKey(_currentIndex),
+                padding: const EdgeInsets.only(bottom: 8),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      currentQuestion['category'] ?? 'Pytanie',
-                      style: TextStyle(
-                        color: Colors.red.shade700,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
+                    Card(
+                      elevation: 2,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(16.0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              currentQuestion['category'] ?? 'Pytanie',
+                              style: TextStyle(
+                                color: Colors.red.shade700,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              currentQuestion['question_text'] ?? '',
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      currentQuestion['question_text'],
-                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                    ),
+                    const SizedBox(height: 14),
+                    ...answers.map<Widget>((ans) {
+                      final isSelected = ans['id'] == _selectedAnswerId;
+                      final isCorrect = ans['is_correct'] == true;
+
+                      Color btnColor = Colors.white;
+                      Color borderColor = Colors.grey.shade300;
+
+                      if (_hasAnswered) {
+                        if (isCorrect) {
+                          btnColor = Colors.green.shade50;
+                          borderColor = Colors.green;
+                        } else if (isSelected && !isCorrect) {
+                          btnColor = Colors.red.shade50;
+                          borderColor = Colors.red;
+                        }
+                      }
+
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            backgroundColor: btnColor,
+                            side: BorderSide(
+                              color: borderColor,
+                              width: isSelected ? 2 : 1,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 14,
+                              horizontal: 16,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            alignment: Alignment.centerLeft,
+                          ),
+                          onPressed: () => _onAnswerSelected(ans),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  ans['answer_text'] ?? '',
+                                  style: TextStyle(
+                                    color: Colors.black87,
+                                    fontWeight: isSelected
+                                        ? FontWeight.bold
+                                        : FontWeight.normal,
+                                  ),
+                                ),
+                              ),
+                              if (_hasAnswered && isCorrect)
+                                const Icon(Icons.check_circle, color: Colors.green),
+                              if (_hasAnswered && isSelected && !isCorrect)
+                                const Icon(Icons.cancel, color: Colors.red),
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
+                    if (_hasAnswered &&
+                        (currentQuestion['explanation'] ?? '')
+                            .toString()
+                            .trim()
+                            .isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Card(
+                        color: Colors.blue.shade50,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12.0),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(
+                                Icons.info_outline,
+                                color: Colors.blue,
+                                size: 22,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  currentQuestion['explanation'] ?? '',
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    height: 1.4,
+                                    color: Colors.black87,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
             ),
-            const SizedBox(height: 14),
-            Expanded(
-              child: ListView.builder(
-                itemCount: answers.length,
-                itemBuilder: (context, index) {
-                  final ans = answers[index];
-                  final isSelected = ans['id'] == _selectedAnswerId;
-                  final isCorrect = ans['is_correct'] == true;
-
-                  Color btnColor = Colors.white;
-                  Color borderColor = Colors.grey.shade300;
-
-                  if (_hasAnswered) {
-                    if (isCorrect) {
-                      btnColor = Colors.green.shade50;
-                      borderColor = Colors.green;
-                    } else if (isSelected && !isCorrect) {
-                      btnColor = Colors.red.shade50;
-                      borderColor = Colors.red;
-                    }
-                  }
-
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: btnColor,
-                        side: BorderSide(color: borderColor, width: isSelected ? 2 : 1),
-                        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        alignment: Alignment.centerLeft,
-                      ),
-                      onPressed: () => _onAnswerSelected(ans),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              ans['answer_text'],
-                              style: TextStyle(
-                                color: Colors.black87,
-                                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                              ),
-                            ),
-                          ),
-                          if (_hasAnswered && isCorrect)
-                            const Icon(Icons.check_circle, color: Colors.green),
-                          if (_hasAnswered && isSelected && !isCorrect)
-                            const Icon(Icons.cancel, color: Colors.red),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
             if (_hasAnswered) ...[
-              Card(
-                color: Colors.blue.shade50,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                child: Padding(
-                  padding: const EdgeInsets.all(12.0),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(Icons.info_outline, color: Colors.blue, size: 22),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          currentQuestion['explanation'] ?? '',
-                          style: const TextStyle(fontSize: 13, color: Colors.black87),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
               const SizedBox(height: 10),
-              ElevatedButton(
-                onPressed: _nextQuestion,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.red.shade700,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                child: Text(
-                  _currentIndex < _questions.length - 1 ? 'Następne pytanie' : 'Zobacz wynik',
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              SafeArea(
+                top: false,
+                child: ElevatedButton(
+                  onPressed: _nextQuestion,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.red.shade700,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: Text(
+                    _currentIndex < _questions.length - 1
+                        ? 'Następne pytanie'
+                        : 'Zobacz wynik',
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
                 ),
               ),
             ],

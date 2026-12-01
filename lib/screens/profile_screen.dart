@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import '../config/supabase_config.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -47,7 +48,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (_isSignUpMode) {
         final res = await supabase.auth.signUp(email: email, password: password);
         if (res.user != null) {
-          // Upewniamy się, że wiersz w tabeli profiles istnieje od momentu rejestracji!
           await supabase.from('profiles').upsert({
             'id': res.user!.id,
             'username': email.split('@').first,
@@ -91,123 +91,151 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<Map<String, dynamic>> _fetchUserData(String userId) async {
-    // 1. Pobieramy profil lub tworzymy go, jeśli jeszcze go nie było
-    var profile = await supabase
-        .from('profiles')
-        .select()
-        .eq('id', userId)
-        .maybeSingle();
+    int points = 0;
+    int quizzesCount = 0;
+    int quizAccuracy = 0;
+    int scenariosCount = 0;
+    int scenarioAccuracy = 0;
+    int savedPatients = 0;
+    List<dynamic> recentScenarios = [];
 
-    if (profile == null) {
-      await supabase.from('profiles').upsert({
-        'id': userId,
-        'total_points': 0,
-      });
-      profile = await supabase
+    // 1. Bezpieczne pobranie punktów z profiles
+    try {
+      final profile = await supabase
           .from('profiles')
-          .select()
+          .select('total_points')
           .eq('id', userId)
           .maybeSingle();
+
+      points = (profile?['total_points'] as int?) ?? 0;
+    } catch (e) {
+      debugPrint('Błąd pobierania profiles: $e');
     }
 
-    // 2. Pobieramy podejścia do quizów
-    final attempts = await supabase
-        .from('user_quiz_attempts')
-        .select('score, total_questions')
-        .eq('user_id', userId);
+    // 2. Bezpieczne pobranie quizów
+    try {
+      final quizAttempts = await supabase
+          .from('user_quiz_attempts')
+          .select('score, total_questions')
+          .eq('user_id', userId);
 
-    final attemptsList = attempts as List<dynamic>;
-    int averageAccuracy = 0;
+      final quizList = quizAttempts as List<dynamic>;
+      quizzesCount = quizList.length;
 
-    if (attemptsList.isNotEmpty) {
-      double totalPercentage = 0;
-      for (var attempt in attemptsList) {
-        final score = attempt['score'] as int? ?? 0;
-        final total = attempt['total_questions'] as int? ?? 1;
-        totalPercentage += (score / total) * 100;
+      if (quizList.isNotEmpty) {
+        double totalQuizPct = 0;
+        for (var a in quizList) {
+          final s = a['score'] as int? ?? 0;
+          final t = a['total_questions'] as int? ?? 1;
+          totalQuizPct += (s / t) * 100;
+        }
+        quizAccuracy = (totalQuizPct / quizList.length).round();
       }
-      averageAccuracy = (totalPercentage / attemptsList.length).round();
+    } catch (e) {
+      debugPrint('Błąd pobierania user_quiz_attempts: $e');
+    }
+
+    // 3. Bezpieczne pobranie scenariuszy (bez wymagania kolumny created_at)
+    try {
+      final scenarioAttempts = await supabase
+          .from('user_scenario_attempts')
+          .select()
+          .eq('user_id', userId)
+          .order('id', ascending: false);
+
+      final scenarioList = scenarioAttempts as List<dynamic>;
+      scenariosCount = scenarioList.length;
+      recentScenarios = scenarioList.take(3).toList();
+
+      if (scenarioList.isNotEmpty) {
+        double totalScenarioPct = 0;
+        for (var a in scenarioList) {
+          // Obsługa obu wariantów kolumny (is_successful lub is_successfull)
+          final bool isSuccess = (a['is_successful'] == true) || (a['is_successfull'] == true);
+          if (isSuccess) savedPatients++;
+
+          final int sc = (a['score'] as int?) ?? (isSuccess ? 25 : 0);
+          final double pct = (sc / 30.0 * 100).clamp(0.0, 100.0);
+          totalScenarioPct += pct;
+        }
+        scenarioAccuracy = (totalScenarioPct / scenarioList.length).round();
+      }
+    } catch (e) {
+      debugPrint('Błąd pobierania user_scenario_attempts: $e');
     }
 
     return {
-      'points': profile?['total_points'] ?? 0,
-      'quizzesCount': attemptsList.length,
-      'averageAccuracy': averageAccuracy,
+      'points': points,
+      'quizzesCount': quizzesCount,
+      'quizAccuracy': quizAccuracy,
+      'scenariosCount': scenariosCount,
+      'scenarioAccuracy': scenarioAccuracy,
+      'savedPatients': savedPatients,
+      'recentScenarios': recentScenarios,
     };
   }
 
-  // Precyzyjne wyliczanie 5 medycznych stopni i postępu
   Map<String, dynamic> _calculateRank(int points) {
-    if (points >= 501) {
+    if (points >= 2000) {
       return {
         'level': 5,
-        'title': 'Koordynator Medyczny / Instruktor',
-        'icon': Icons.military_tech,
+        'title': 'Instruktor Ratownictwa Medycznego',
+        'icon': Icons.military_tech_rounded,
         'gradient': [Colors.amber.shade700, Colors.red.shade900],
         'badgeColor': Colors.amber.shade100,
         'badgeTextColor': Colors.amber.shade900,
         'progress': 1.0,
-        'currentInLevel': points,
-        'neededInLevel': 501,
-        'next': 'Osiągnięto najwyższy stopień ratowniczy!',
+        'next': 'Osiągnięto najwyższy stopień instruktorski!',
       };
-    } else if (points >= 251) {
-      final currentInLevel = points - 250;
-      final span = 250; // 500 - 250
+    } else if (points >= 1000) {
+      final inLevel = points - 1000;
+      const span = 1000;
       return {
         'level': 4,
         'title': 'Kwalifikowany Ratownik (KPP)',
-        'icon': Icons.security,
+        'icon': Icons.security_rounded,
         'gradient': [Colors.blueGrey.shade700, Colors.blueGrey.shade900],
         'badgeColor': Colors.blueGrey.shade100,
         'badgeTextColor': Colors.blueGrey.shade900,
-        'progress': currentInLevel / span,
-        'currentInLevel': points,
-        'neededInLevel': 501,
-        'next': 'Brakuje ${501 - points} pkt do stopnia Instruktora',
+        'progress': inLevel / span,
+        'next': 'Brakuje ${2000 - points} pkt do stopnia Instruktora',
       };
-    } else if (points >= 101) {
-      final currentInLevel = points - 100;
-      final span = 150; // 250 - 100
+    } else if (points >= 450) {
+      final inLevel = points - 450;
+      const span = 550;
       return {
         'level': 3,
         'title': 'Młodszy Ratownik',
-        'icon': Icons.health_and_safety,
+        'icon': Icons.health_and_safety_rounded,
         'gradient': [Colors.teal.shade600, Colors.teal.shade900],
         'badgeColor': Colors.teal.shade100,
         'badgeTextColor': Colors.teal.shade900,
-        'progress': currentInLevel / span,
-        'currentInLevel': points,
-        'neededInLevel': 251,
-        'next': 'Brakuje ${251 - points} pkt do Ratownika KPP',
+        'progress': inLevel / span,
+        'next': 'Brakuje ${1000 - points} pkt do Ratownika KPP',
       };
-    } else if (points >= 31) {
-      final currentInLevel = points - 30;
-      final span = 70; // 100 - 30
+    } else if (points >= 150) {
+      final inLevel = points - 150;
+      const span = 300;
       return {
         'level': 2,
         'title': 'Udzielający Pierwszej Pomocy',
-        'icon': Icons.volunteer_activism,
+        'icon': Icons.volunteer_activism_rounded,
         'gradient': [Colors.green.shade600, Colors.green.shade900],
         'badgeColor': Colors.green.shade100,
         'badgeTextColor': Colors.green.shade900,
-        'progress': currentInLevel / span,
-        'currentInLevel': points,
-        'neededInLevel': 101,
-        'next': 'Brakuje ${101 - points} pkt do Młodszego Ratownika',
+        'progress': inLevel / span,
+        'next': 'Brakuje ${450 - points} pkt do Młodszego Ratownika',
       };
     } else {
       return {
         'level': 1,
         'title': 'Obserwator',
-        'icon': Icons.visibility,
-        'gradient': [Colors.indigo.shade400, Colors.indigo.shade800],
+        'icon': Icons.visibility_rounded,
+        'gradient': [Colors.indigo.shade500, Colors.indigo.shade900],
         'badgeColor': Colors.indigo.shade100,
         'badgeTextColor': Colors.indigo.shade900,
-        'progress': points / 30,
-        'currentInLevel': points,
-        'neededInLevel': 31,
-        'next': 'Brakuje ${31 - points} pkt do Pierwszej Pomocy',
+        'progress': points / 150,
+        'next': 'Brakuje ${150 - points} pkt do Pierwszej Pomocy',
       };
     }
   }
@@ -232,20 +260,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
         }
 
         final int points = snapshot.data?['points'] ?? 0;
-        final int totalQuizzes = snapshot.data?['quizzesCount'] ?? 0;
-        final int accuracy = snapshot.data?['averageAccuracy'] ?? 0;
+        final int quizzesCount = snapshot.data?['quizzesCount'] ?? 0;
+        final int quizAccuracy = snapshot.data?['quizAccuracy'] ?? 0;
+        final int scenariosCount = snapshot.data?['scenariosCount'] ?? 0;
+        final int scenarioAccuracy = snapshot.data?['scenarioAccuracy'] ?? 0;
+        final int savedPatients = snapshot.data?['savedPatients'] ?? 0;
+        final List<dynamic> recentScenarios = snapshot.data?['recentScenarios'] ?? [];
+
         final rank = _calculateRank(points);
 
-        // Dodano RefreshIndicator - przeciągnij palcem w dół, by odświeżyć punkty!
         return RefreshIndicator(
-          onRefresh: () async {
-            setState(() {});
-          },
+          onRefresh: () async => setState(() {}),
           child: ListView(
             padding: const EdgeInsets.all(16),
             physics: const AlwaysScrollableScrollPhysics(),
             children: [
-              // 1. Zmodernizowana karta Odznaki Ratowniczej (Gradient + Tarcza)
+              // 1. KARTA STOPNIA RATOWNICZEGO (ODZNAKA)
               Container(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
@@ -253,11 +283,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(22),
                   boxShadow: [
                     BoxShadow(
                       color: (rank['gradient'][0] as Color).withOpacity(0.35),
-                      blurRadius: 12,
+                      blurRadius: 14,
                       offset: const Offset(0, 6),
                     ),
                   ],
@@ -266,7 +296,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   padding: const EdgeInsets.all(20),
                   child: Column(
                     children: [
-                      // Nagłówek karty z numerem poziomu
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -286,20 +315,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               ),
                             ),
                           ),
-                          Text(
-                            '$points PKT',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14,
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withOpacity(0.15),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Text(
+                              'AKTYWNY RATOWNIK',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 11,
+                              ),
                             ),
                           ),
                         ],
                       ),
-
                       const SizedBox(height: 16),
-
-                      // Centralna ikona odznaki w świetlistym okręgu
                       Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
@@ -307,16 +340,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           color: Colors.white.withOpacity(0.15),
                           border: Border.all(color: Colors.white.withOpacity(0.3), width: 2),
                         ),
-                        child: Icon(
-                          rank['icon'] as IconData,
-                          size: 46,
-                          color: Colors.white,
-                        ),
+                        child: Icon(rank['icon'] as IconData, size: 48, color: Colors.white),
                       ),
-
-                      const SizedBox(height: 14),
-
-                      // Tytuł stopnia
+                      const SizedBox(height: 12),
                       Text(
                         rank['title'],
                         textAlign: TextAlign.center,
@@ -324,20 +350,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           fontSize: 19,
                           fontWeight: FontWeight.bold,
                           color: Colors.white,
-                          letterSpacing: 0.3,
                         ),
                       ),
-
                       const SizedBox(height: 4),
-
                       Text(
                         user.email ?? '',
                         style: const TextStyle(color: Colors.white70, fontSize: 13),
                       ),
-
-                      const SizedBox(height: 18),
-
-                      // Dopracowany pasek postępu
+                      const SizedBox(height: 16),
                       ClipRRect(
                         borderRadius: BorderRadius.circular(8),
                         child: LinearProgressIndicator(
@@ -347,10 +367,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           minHeight: 8,
                         ),
                       ),
-
                       const SizedBox(height: 8),
-
-                      // Opis następnego celu
                       Text(
                         rank['next'],
                         textAlign: TextAlign.center,
@@ -365,35 +382,195 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
               ),
 
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
 
-              // 2. Kafelki ze statystykami
+              // 2. WYRÓŻNIONY, DUŻY KAFEL ZEBRANYCH PUNKTÓW (CENTRALNY BANER)
+              Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [Colors.amber.shade600, Colors.amber.shade800],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.amber.shade800.withOpacity(0.3),
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 20),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.2),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.stars_rounded, color: Colors.white, size: 36),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'ZEBRANE PUNKTY DOŚWIADCZENIA',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 11,
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '$points PKT',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 28,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              const SizedBox(height: 18),
+
+              // 3. STATYSTYKI SZCZEGÓŁOWE: SIATKA 2x2
               Row(
                 children: [
-                  Expanded(child: _buildStatBox('Zebrane punkty', '$points', Icons.star_rounded, Colors.amber.shade700)),
-                  const SizedBox(width: 8),
-                  Expanded(child: _buildStatBox('Rozwiązane quizy', '$totalQuizzes', Icons.quiz_outlined, Colors.blue.shade700)),
-                  const SizedBox(width: 8),
-                  Expanded(child: _buildStatBox('Średnia skuteczność', '$accuracy%', Icons.track_changes_rounded, Colors.green.shade700)),
+                  Expanded(
+                    child: _buildMetricTile(
+                      icon: Icons.quiz_rounded,
+                      iconColor: Colors.blue.shade700,
+                      bgColor: Colors.blue.shade50,
+                      title: 'Quizy wiedzy',
+                      value: '$quizzesCount',
+                      subtitle: 'Średnia: $quizAccuracy%',
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _buildMetricTile(
+                      icon: Icons.medical_services_rounded,
+                      iconColor: Colors.teal.shade700,
+                      bgColor: Colors.teal.shade50,
+                      title: 'Scenariusze',
+                      value: '$scenariosCount',
+                      subtitle: 'Średnia: $scenarioAccuracy%',
+                    ),
+                  ),
                 ],
               ),
 
-              const SizedBox(height: 30),
+              const SizedBox(height: 12),
 
-              // Przycisk wylogowania
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildMetricTile(
+                      icon: Icons.favorite_rounded,
+                      iconColor: Colors.red.shade700,
+                      bgColor: Colors.red.shade50,
+                      title: 'Uratowani ludzie',
+                      value: '$savedPatients',
+                      subtitle: 'Ukończone z sukcesem',
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _buildMetricTile(
+                      icon: Icons.speed_rounded,
+                      iconColor: Colors.purple.shade700,
+                      bgColor: Colors.purple.shade50,
+                      title: 'Wszystkie próby',
+                      value: '${quizzesCount + scenariosCount}',
+                      subtitle: 'Łączna aktywność',
+                    ),
+                  ),
+                ],
+              ),
+
+              const SizedBox(height: 24),
+
+              // 4. HISTORIA OSTATNICH RAPORTÓW AI
+              if (recentScenarios.isNotEmpty) ...[
+                Row(
+                  children: [
+                    Icon(Icons.history_edu_rounded, size: 22, color: Colors.blueGrey.shade700),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'Ostatnie analizy Instruktora AI',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                ...recentScenarios.map((attempt) {
+                  final bool isSuccess = (attempt['is_successful'] == true) || (attempt['is_successfull'] == true);
+                  final String? feedback = attempt['ai_feedback'];
+
+                  return Card(
+                    elevation: 1,
+                    margin: const EdgeInsets.only(bottom: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    child: ExpansionTile(
+                      leading: CircleAvatar(
+                        backgroundColor: isSuccess ? Colors.green.shade50 : Colors.red.shade50,
+                        child: Icon(
+                          isSuccess ? Icons.check_circle_rounded : Icons.cancel_rounded,
+                          color: isSuccess ? Colors.green.shade700 : Colors.red.shade700,
+                        ),
+                      ),
+                      title: Text(
+                        isSuccess ? 'Akcja zakończona sukcesem' : 'Akcja z powikłaniami / błędem',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                      ),
+                      subtitle: const Text('Dotknij, aby rozwinąć uwagi instruktora AI', style: TextStyle(fontSize: 12)),
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.all(16.0),
+                          child: feedback != null && feedback.isNotEmpty
+                              ? MarkdownBody(
+                                  data: feedback,
+                                  styleSheet: MarkdownStyleSheet(
+                                    h3: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.blue.shade900),
+                                    p: const TextStyle(fontSize: 13, height: 1.4),
+                                  ),
+                                )
+                              : const Text('Brak zapisanego raportu dla tej próby.', style: TextStyle(fontSize: 12, color: Colors.black54)),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+                const SizedBox(height: 14),
+              ],
+
+              // 5. PRZYCISK WYLOGOWANIA
               OutlinedButton.icon(
                 onPressed: _isLoading ? null : _handleSignOut,
                 style: OutlinedButton.styleFrom(
                   foregroundColor: Colors.red.shade700,
                   side: BorderSide(color: Colors.red.shade200),
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 ),
                 icon: const Icon(Icons.logout, size: 20),
                 label: _isLoading
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Text('Wyloguj się', style: TextStyle(fontWeight: FontWeight.bold)),
+                    : const Text('Wyloguj się z konta', style: TextStyle(fontWeight: FontWeight.bold)),
               ),
+              const SizedBox(height: 20),
             ],
           ),
         );
@@ -401,19 +578,49 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Widget _buildStatBox(String label, String value, IconData icon, Color color) {
+  Widget _buildMetricTile({
+    required IconData icon,
+    required Color iconColor,
+    required Color bgColor,
+    required String title,
+    required String value,
+    required String subtitle,
+  }) {
     return Card(
       elevation: 2,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 16),
+        padding: const EdgeInsets.all(14.0),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, color: color, size: 26),
-            const SizedBox(height: 8),
-            Text(value, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            Row(
+              children: [
+                CircleAvatar(
+                  backgroundColor: bgColor,
+                  radius: 18,
+                  child: Icon(icon, color: iconColor, size: 20),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black54),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              value,
+              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+            ),
             const SizedBox(height: 2),
-            Text(label, style: const TextStyle(color: Colors.black54, fontSize: 11)),
+            Text(
+              subtitle,
+              style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontWeight: FontWeight.w500),
+            ),
           ],
         ),
       ),
