@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 class AiInstructorService {
-  static final String _geminiApiKey = 'AQ.Ab8RN6K08xgkiqA3FtmD1aVoeDJWjavDM0cheHYk25pG9q9NBw';
+  static const String _geminiApiKey = String.fromEnvironment('GEMINI_API_KEY');
 
   // Błyskawiczny model bez długiego opóźnienia "thinking" (~2 sekundy odpowiedzi)
   static const String _model = 'gemini-3.5-flash-lite';

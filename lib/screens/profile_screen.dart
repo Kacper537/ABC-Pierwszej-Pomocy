@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/supabase_config.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -11,48 +11,67 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
+  final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
+  final _confirmPasswordController = TextEditingController();
 
   bool _isSignUpMode = false;
   bool _isLoading = false;
+  bool _obscurePassword = true;
+  bool _obscureConfirmPassword = true;
 
   @override
   void dispose() {
     _emailController.dispose();
     _passwordController.dispose();
+    _confirmPasswordController.dispose();
     super.dispose();
   }
 
+  String? _validateEmail(String? value) {
+    final email = value?.trim() ?? '';
+    if (email.isEmpty) return 'Podaj adres e-mail.';
+    final emailRegex = RegExp(r'^[\w\.\-]+@([\w\-]+\.)+[\w\-]{2,}$');
+    if (!emailRegex.hasMatch(email)) return 'Wpisz poprawny adres e-mail.';
+    return null;
+  }
+
+  String _translateAuthError(String raw) {
+    final msg = raw.toLowerCase();
+    if (msg.contains('invalid login credentials')) {
+      return 'Nieprawidłowy adres e-mail lub hasło.';
+    }
+    if (msg.contains('user already registered')) {
+      return 'Konto o tym adresie e-mail już istnieje.';
+    }
+    if (msg.contains('email not confirmed')) {
+      return 'Potwierdź adres e-mail, klikając link w skrzynce.';
+    }
+    if (msg.contains('rate limit') || msg.contains('too many requests')) {
+      return 'Zbyt wiele prób. Odczekaj chwilę.';
+    }
+    return 'Wystąpił błąd autoryzacji. Spróbuj ponownie.';
+  }
+
   Future<void> _handleAuth() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+
     final email = _emailController.text.trim();
     final password = _passwordController.text.trim();
-
-    if (email.isEmpty || password.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Wypełnij adres e-mail i hasło.')),
-      );
-      return;
-    }
-
-    if (password.length < 6) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Hasło musi mieć co najmniej 6 znaków.')),
-      );
-      return;
-    }
-
     setState(() => _isLoading = true);
 
     try {
       if (_isSignUpMode) {
         final res = await supabase.auth.signUp(email: email, password: password);
         if (res.user != null) {
-          await supabase.from('profiles').upsert({
-            'id': res.user!.id,
-            'username': email.split('@').first,
-            'total_points': 0,
-          });
+          try {
+            await supabase.from('profiles').upsert({
+              'id': res.user!.id,
+              'username': email.split('@').first,
+              'total_points': 0,
+            });
+          } catch (_) {}
         }
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -70,18 +89,135 @@ class _ProfileScreenState extends State<ProfileScreen> {
     } on AuthException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+          SnackBar(content: Text(_translateAuthError(e.message)), backgroundColor: Colors.red),
         );
       }
     } catch (e) {
+      debugPrint('Błąd logowania: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Wystąpił błąd: $e'), backgroundColor: Colors.red),
+          const SnackBar(content: Text('Brak połączenia z serwerem.'), backgroundColor: Colors.red),
         );
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  Future<void> _showChangePasswordDialog(User user) async {
+    final formKey = GlobalKey<FormState>();
+    String currentPass = '';
+    String newPass = '';
+    String? dialogError;
+    bool isSaving = false;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('Zmiana hasła'),
+          content: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  obscureText: true,
+                  decoration: const InputDecoration(labelText: 'Aktualne hasło'),
+                  onChanged: (v) => currentPass = v.trim(),
+                  validator: (v) =>
+                      (v?.trim().isEmpty ?? true) ? 'Wpisz aktualne hasło.' : null,
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  obscureText: true,
+                  decoration: const InputDecoration(labelText: 'Nowe hasło (min. 6 znaków)'),
+                  onChanged: (v) => newPass = v.trim(),
+                  validator: (v) {
+                    final val = v?.trim() ?? '';
+                    if (val.length < 6) return 'Minimum 6 znaków.';
+                    if (val == currentPass) return 'Nowe hasło musi być inne.';
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  obscureText: true,
+                  decoration: const InputDecoration(labelText: 'Powtórz nowe hasło'),
+                  validator: (v) =>
+                      v?.trim() != newPass ? 'Hasła nie są identyczne.' : null,
+                ),
+                if (dialogError != null) ...[
+                  const SizedBox(height: 10),
+                  Text(dialogError!, style: const TextStyle(color: Colors.red, fontSize: 12.5)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isSaving ? null : () => Navigator.pop(ctx),
+              child: const Text('Anuluj'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red.shade700,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      if (!(formKey.currentState?.validate() ?? false)) return;
+                      if (user.email == null) return;
+                      setDialogState(() {
+                        isSaving = true;
+                        dialogError = null;
+                      });
+                      try {
+                        // Najpierw sprawdzamy aktualne hasło, potem ustawiamy nowe
+                        await supabase.auth.signInWithPassword(
+                          email: user.email!,
+                          password: currentPass,
+                        );
+                        await supabase.auth.updateUser(
+                          UserAttributes(password: newPass),
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Hasło zostało zmienione!'),
+                              backgroundColor: Colors.green,
+                            ),
+                          );
+                        }
+                      } on AuthException catch (e) {
+                        setDialogState(() {
+                          isSaving = false;
+                          dialogError = e.message.toLowerCase().contains('invalid login')
+                              ? 'Aktualne hasło jest nieprawidłowe.'
+                              : _translateAuthError(e.message);
+                        });
+                      } catch (_) {
+                        setDialogState(() {
+                          isSaving = false;
+                          dialogError = 'Błąd połączenia z serwerem.';
+                        });
+                      }
+                    },
+              child: isSaving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                    )
+                  : const Text('Zapisz'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _handleSignOut() async {
@@ -556,6 +692,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 const SizedBox(height: 14),
               ],
 
+            OutlinedButton.icon(
+              onPressed: () => _showChangePasswordDialog(user),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.blueGrey.shade700,
+                side: BorderSide(color: Colors.blueGrey.shade200),
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              icon: const Icon(Icons.lock_reset, size: 20),
+              label: const Text('Zmień hasło', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+            const SizedBox(height: 10),
+
               // 5. PRZYCISK WYLOGOWANIA
               OutlinedButton.icon(
                 onPressed: _isLoading ? null : _handleSignOut,
@@ -568,7 +717,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 icon: const Icon(Icons.logout, size: 20),
                 label: _isLoading
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Text('Wyloguj się z konta', style: TextStyle(fontWeight: FontWeight.bold)),
+                    : const Text('Wyloguj się', style: TextStyle(fontWeight: FontWeight.bold)),
               ),
               const SizedBox(height: 20),
             ],
@@ -631,81 +780,118 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Icon(
-              _isSignUpMode ? Icons.person_add_alt_1 : Icons.lock_outline,
-              size: 64,
-              color: Colors.red.shade700,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              _isSignUpMode ? 'Utwórz nowe konto' : 'Zaloguj się',
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              _isSignUpMode
-                  ? 'Załóż konto, aby zdobywać stopnie ratownicze i śledzić postępy.'
-                  : 'Witaj ponownie! Zaloguj się, aby kontynuować postępy.',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.black54, fontSize: 13),
-            ),
-            const SizedBox(height: 24),
-            TextField(
-              controller: _emailController,
-              keyboardType: TextInputType.emailAddress,
-              decoration: InputDecoration(
-                labelText: 'Adres E-mail',
-                prefixIcon: const Icon(Icons.email_outlined),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        child: Form(
+          key: _formKey,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Icon(
+                _isSignUpMode ? Icons.person_add_alt_1 : Icons.lock_outline,
+                size: 64,
+                color: Colors.red.shade700,
               ),
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _passwordController,
-              obscureText: true,
-              decoration: InputDecoration(
-                labelText: 'Hasło (min. 6 znaków)',
-                prefixIcon: const Icon(Icons.lock_outline),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              const SizedBox(height: 16),
+              Text(
+                _isSignUpMode ? 'Utwórz nowe konto' : 'Zaloguj się',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
               ),
-            ),
-            const SizedBox(height: 24),
-            ElevatedButton(
-              onPressed: _isLoading ? null : _handleAuth,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.red.shade700,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              const SizedBox(height: 8),
+              Text(
+                _isSignUpMode
+                    ? 'Załóż konto, aby zdobywać stopnie ratownicze i śledzić postępy.'
+                    : 'Witaj ponownie! Zaloguj się, aby kontynuować postępy.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.black54, fontSize: 13),
               ),
-              child: _isLoading
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                    )
-                  : Text(
-                      _isSignUpMode ? 'Zarejestruj się' : 'Zaloguj się',
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              const SizedBox(height: 24),
+              TextFormField(
+                controller: _emailController,
+                keyboardType: TextInputType.emailAddress,
+                validator: _validateEmail,
+                decoration: InputDecoration(
+                  labelText: 'Adres E-mail',
+                  prefixIcon: const Icon(Icons.email_outlined),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _passwordController,
+                obscureText: _obscurePassword,
+                validator: (v) =>
+                    (v?.trim().length ?? 0) < 6 ? 'Hasło musi mieć min. 6 znaków.' : null,
+                decoration: InputDecoration(
+                  labelText: 'Hasło (min. 6 znaków)',
+                  prefixIcon: const Icon(Icons.lock_outline),
+                  suffixIcon: IconButton(
+                    icon: Icon(_obscurePassword ? Icons.visibility_off : Icons.visibility),
+                    onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                  ),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+              if (_isSignUpMode) ...[
+                const SizedBox(height: 16),
+                TextFormField(
+                  controller: _confirmPasswordController,
+                  obscureText: _obscureConfirmPassword,
+                  validator: (v) => v?.trim() != _passwordController.text.trim()
+                      ? 'Hasła nie są identyczne.'
+                      : null,
+                  decoration: InputDecoration(
+                    labelText: 'Powtórz hasło',
+                    prefixIcon: const Icon(Icons.lock_reset),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        _obscureConfirmPassword ? Icons.visibility_off : Icons.visibility,
+                      ),
+                      onPressed: () => setState(
+                        () => _obscureConfirmPassword = !_obscureConfirmPassword,
+                      ),
                     ),
-            ),
-            const SizedBox(height: 12),
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  _isSignUpMode = !_isSignUpMode;
-                });
-              },
-              child: Text(
-                _isSignUpMode ? 'Masz już konto? Zaloguj się' : 'Nie masz konta? Zarejestruj się',
-                style: TextStyle(color: Colors.red.shade700),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 24),
+              ElevatedButton(
+                onPressed: _isLoading ? null : _handleAuth,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red.shade700,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                child: _isLoading
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                      )
+                    : Text(
+                        _isSignUpMode ? 'Zarejestruj się' : 'Zaloguj się',
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      ),
               ),
-            ),
-          ],
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: () {
+                  setState(() {
+                    _isSignUpMode = !_isSignUpMode;
+                    _formKey.currentState?.reset();
+                    _confirmPasswordController.clear();
+                  });
+                },
+                child: Text(
+                  _isSignUpMode
+                      ? 'Masz już konto? Zaloguj się'
+                      : 'Nie masz konta? Zarejestruj się',
+                  style: TextStyle(color: Colors.red.shade700),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

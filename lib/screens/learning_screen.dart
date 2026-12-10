@@ -2,20 +2,69 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import '../config/supabase_config.dart';
 
-class LearningScreen extends StatelessWidget {
+class LearningScreen extends StatefulWidget {
   const LearningScreen({super.key});
+
+  @override
+  State<LearningScreen> createState() => _LearningScreenState();
+}
+
+class _LearningScreenState extends State<LearningScreen> {
+  late Future<List<Map<String, dynamic>>> _articlesFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _articlesFuture = _fetchArticles();
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchArticles() async {
+    final res = await supabase
+        .from('learning_articles')
+        .select()
+        .order('id', ascending: true);
+    return List<Map<String, dynamic>>.from(res);
+  }
+
+  void _retry() {
+    setState(() {
+      _articlesFuture = _fetchArticles();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<List<Map<String, dynamic>>>(
-      // Pobieramy artykuły posortowane według id
-      future: supabase.from('learning_articles').select().order('id', ascending: true),
+      future: _articlesFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator());
         }
         if (snapshot.hasError) {
-          return Center(child: Text('Błąd połączenia: ${snapshot.error}'));
+          debugPrint('Błąd ładowania artykułów: ${snapshot.error}');
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.wifi_off, size: 48, color: Colors.black45),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Nie udało się pobrać artykułów. Sprawdź połączenie z internetem.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.black54),
+                  ),
+                  const SizedBox(height: 12),
+                  ElevatedButton.icon(
+                    onPressed: _retry,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Spróbuj ponownie'),
+                  ),
+                ],
+              ),
+            ),
+          );
         }
 
         final articles = snapshot.data ?? [];
@@ -61,7 +110,6 @@ class LearningScreen extends StatelessWidget {
                 ),
                 trailing: const Icon(Icons.arrow_forward_ios, size: 16, color: Colors.black38),
                 onTap: () {
-                  // Otwieramy pełny ekran z treścią artykułu
                   Navigator.push(
                     context,
                     MaterialPageRoute(
@@ -77,7 +125,6 @@ class LearningScreen extends StatelessWidget {
     );
   }
 }
-
 
 class ArticleDetailScreen extends StatelessWidget {
   final Map<String, dynamic> article;

@@ -4,8 +4,13 @@ import '../config/supabase_config.dart';
 
 class QuizPlayScreen extends StatefulWidget {
   final int questionsLimit;
+  final String? category;
 
-  const QuizPlayScreen({super.key, this.questionsLimit = 15});
+  const QuizPlayScreen({
+    super.key,
+    this.questionsLimit = 15,
+    this.category,
+  });
 
   @override
   State<QuizPlayScreen> createState() => _QuizPlayScreenState();
@@ -65,8 +70,15 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
 
   Future<void> _loadQuizData() async {
     try {
-      final response = await supabase.from('questions').select('*, answers(*)');
-      final List<Map<String, dynamic>> data = List<Map<String, dynamic>>.from(response);
+      final response = widget.category != null
+          ? await supabase
+              .from('questions')
+              .select('*, answers(*)')
+              .eq('category', widget.category!)
+          : await supabase.from('questions').select('*, answers(*)');
+
+      final List<Map<String, dynamic>> data =
+          List<Map<String, dynamic>>.from(response);
 
       data.shuffle();
       final selectedQuestions = data.take(widget.questionsLimit).toList();
@@ -77,12 +89,15 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
         }
       }
 
+      if (!mounted) return;
       setState(() {
         _questions = selectedQuestions;
         _isLoading = false;
       });
 
-      _startTimer();
+      if (_questions.isNotEmpty) {
+        _startTimer();
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -132,19 +147,24 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
           'score': _score,
           'total_questions': _questions.length,
         });
+      } catch (e) {
+        debugPrint('Błąd zapisu podejścia quizu: $e');
+      }
 
+      try {
         final profile = await supabase
             .from('profiles')
             .select('total_points')
             .eq('id', user.id)
             .maybeSingle();
 
-        final currentPoints = profile?['total_points'] ?? 0;
-        await supabase.from('profiles').update({
+        final int currentPoints = (profile?['total_points'] as int?) ?? 0;
+        await supabase.from('profiles').upsert({
+          'id': user.id,
           'total_points': currentPoints + _score,
-        }).eq('id', user.id);
+        });
       } catch (e) {
-        debugPrint('Błąd zapisu wyniku: $e');
+        debugPrint('Błąd aktualizacji punktów: $e');
       }
     }
 
@@ -155,7 +175,7 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
   void _showSummaryDialog() {
     final total = _questions.length;
     final percentage = (total > 0) ? ((_score / total) * 100).round() : 0;
-    final bool isGoodScore = _score > 8;
+    final bool isGoodScore = percentage >= 60; // 9/15 = 60%, sprawiedliwe dla każdej kategorii
     final Color resultColor =
         isGoodScore ? Colors.green.shade700 : Colors.red.shade700;
 
@@ -164,7 +184,23 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Wynik', textAlign: TextAlign.center),
+        title: Column(
+          children: [
+            const Text('Wynik', textAlign: TextAlign.center),
+            if (widget.category != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                widget.category!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: Colors.black54,
+                  fontWeight: FontWeight.normal,
+                ),
+              ),
+            ],
+          ],
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -220,15 +256,15 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
   Widget build(BuildContext context) {
     if (_isLoading) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Quiz')),
+        appBar: AppBar(title: Text(widget.category ?? 'Quiz')),
         body: const Center(child: CircularProgressIndicator()),
       );
     }
 
     if (_questions.isEmpty) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Quiz')),
-        body: const Center(child: Text('Brak pytań w bazie.')),
+        appBar: AppBar(title: Text(widget.category ?? 'Quiz')),
+        body: const Center(child: Text('Brak pytań w wybranej kategorii.')),
       );
     }
 

@@ -52,16 +52,42 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         ),
       ),
       body: screens[_currentIndex],
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentIndex,
-        onDestinationSelected: (int index) => _changeTab(index),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home), label: 'Główna'),
-          NavigationDestination(icon: Icon(Icons.menu_book), label: 'Nauka'),
-          NavigationDestination(icon: Icon(Icons.quiz), label: 'Quizy'),
-          NavigationDestination(icon: Icon(Icons.medical_services), label: 'Scenariusze'),
-          NavigationDestination(icon: Icon(Icons.person), label: 'Profil'),
-        ],
+      bottomNavigationBar: NavigationBarTheme(
+        data: NavigationBarThemeData(
+          backgroundColor: const Color(0xFF1E293B),
+          indicatorColor: Colors.red.shade600,
+          iconTheme: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) {
+              return const IconThemeData(color: Colors.white, size: 24);
+            }
+            return const IconThemeData(color: Colors.white70, size: 22);
+          }),
+          labelTextStyle: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) {
+              return const TextStyle(
+                color: Colors.white,
+                fontSize: 11.5,
+                fontWeight: FontWeight.bold,
+              );
+            }
+            return const TextStyle(
+              color: Colors.white70,
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+            );
+          }),
+        ),
+        child: NavigationBar(
+          selectedIndex: _currentIndex,
+          onDestinationSelected: _changeTab,
+          destinations: const [
+            NavigationDestination(icon: Icon(Icons.home), label: 'Główna'),
+            NavigationDestination(icon: Icon(Icons.menu_book), label: 'Nauka'),
+            NavigationDestination(icon: Icon(Icons.quiz), label: 'Quizy'),
+            NavigationDestination(icon: Icon(Icons.medical_services), label: 'Scenariusze'),
+            NavigationDestination(icon: Icon(Icons.person), label: 'Profil'),
+          ],
+        ),
       ),
     );
   }
