@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:audioplayers/audioplayers.dart';
-import '../config/supabase_config.dart';
+import '../services/database_service.dart';
 import 'scenario_play_screen.dart';
 
+// Lista scenariuszy. Scenariusz jest zakryty, dopóki gracz go nie wylosuje;
+// później można go powtarzać i widać najlepszy wynik.
 class ScenarioScreen extends StatefulWidget {
   const ScenarioScreen({super.key});
 
@@ -14,7 +16,7 @@ class _ScenarioScreenState extends State<ScenarioScreen> {
   final AudioPlayer _audioPlayer = AudioPlayer();
   bool _isLoading = true;
   List<Map<String, dynamic>> _scenarios = [];
-  Map<int, int> _bestScores = {}; // scenario_id -> maksymalny wynik
+  Map<int, int> _bestScores = {}; // id scenariusza -> najlepszy wynik (tylko rozegrane)
 
   @override
   void initState() {
@@ -30,46 +32,31 @@ class _ScenarioScreenState extends State<ScenarioScreen> {
 
   Future<void> _loadData() async {
     try {
-      final scenariosRes = await supabase
-          .from('scenarios')
-          .select()
-          .order('id', ascending: true);
-
-      final Map<int, int> bestScores = {};
-      final user = supabase.auth.currentUser;
-
-      if (user != null) {
-        final attemptsRes = await supabase
-            .from('user_scenario_attempts')
-            .select('scenario_id, score')
-            .eq('user_id', user.id);
-
-        for (final row in attemptsRes as List<dynamic>) {
-          final id = row['scenario_id'] as int?;
-          final score = (row['score'] as int?) ?? 0;
-          if (id != null &&
-              (!bestScores.containsKey(id) || score > bestScores[id]!)) {
-            bestScores[id] = score;
-          }
-        }
-      }
+      final scenarios = await DatabaseService.getScenarios();
+      final user = DatabaseService.currentUser;
+      final bestScores =
+          user != null ? await DatabaseService.getBestScenarioScores(user.id) : <int, int>{};
 
       if (!mounted) return;
       setState(() {
-        _scenarios = List<Map<String, dynamic>>.from(scenariosRes);
+        _scenarios = scenarios;
         _bestScores = bestScores;
         _isLoading = false;
       });
     } catch (e) {
+      debugPrint('Błąd ładowania scenariuszy: $e');
       if (mounted) {
         setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Wystąpił błąd: $e')),
+          const SnackBar(
+            content: Text('Nie udało się pobrać scenariuszy. Sprawdź internet i przeciągnij ekran w dół.'),
+          ),
         );
       }
     }
   }
 
+  // Dźwięk alarmu i okno zgłoszenia przed startem scenariusza
   Future<void> _startScenario(Map<String, dynamic> scenario) async {
     try {
       await _audioPlayer.play(AssetSource('sounds/alarm.mp3'));
@@ -87,7 +74,7 @@ class _ScenarioScreenState extends State<ScenarioScreen> {
       return;
     }
 
-    // Najpierw losujemy spośród jeszcze nieodkrytych wezwań
+    // Losujemy najpierw spośród scenariuszy, których gracz jeszcze nie grał
     final undiscovered =
         _scenarios.where((s) => !_bestScores.containsKey(s['id'])).toList();
     final pool = undiscovered.isNotEmpty ? undiscovered : List.of(_scenarios);
@@ -203,7 +190,7 @@ class _ScenarioScreenState extends State<ScenarioScreen> {
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          // Górna karta z postępem i przyciskiem losowania
+          // Postęp i przycisk losowania
           Card(
             color: Colors.teal.shade700,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),

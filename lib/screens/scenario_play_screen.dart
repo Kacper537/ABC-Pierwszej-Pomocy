@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
-import '../config/supabase_config.dart';
-import '../ai_instructor_service.dart';
+import '../logic/scoring.dart';
+import '../services/ai_service.dart';
+import '../services/database_service.dart';
 
-enum ScenarioResult { success, complications, failure }
-
+// Rozgrywka scenariusza. Scenariusz to sieć węzłów (sytuacji) połączonych wyborami:
+// gracz zaczyna od pierwszego węzła, każdy wybór prowadzi do następnego, aż do węzła
+// końcowego (outcome: success / complications / failure). Na każdą decyzję jest 30 s.
 class ScenarioPlayScreen extends StatefulWidget {
   final Map<String, dynamic> scenario;
 
@@ -22,24 +24,29 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
   List<Map<String, dynamic>> _choices = [];
 
   Map<String, dynamic>? _currentNode;
-  final List<String> _pathTaken = [];
+  List<Map<String, dynamic>> _currentChoices = [];
 
-  // Zbierane punkty
-  int _accumulatedScore = 0;
+  // Przebieg gry: teksty wyborów (dla AI), ich id (do zapisu w bazie) i czy były poprawne
+  final List<String> _pathTaken = [];
+  final List<int> _choiceIds = [];
+  final List<bool> _stepCorrect = [];
+  int _errorSteps = 0;
+  bool _timedOut = false;
+
   int _finalScore = 0;
   ScenarioResult _result = ScenarioResult.failure;
 
-  // Stoper 30 sekund na decyzję
   static const int _decisionDuration = 30;
   int _timeLeft = _decisionDuration;
   Timer? _timer;
 
-  List<Map<String, dynamic>> _currentChoices = [];
-
-  // Stan asystenta AI
+  bool _isFinishing = false;
   bool _isLoadingAi = false;
+  bool _hasAiError = false;
   String? _aiFeedback;
-  bool _isSavedInDb = false;
+  bool _hasSavedInDb = false; // zapis rozpoczęty (blokuje drugi zapis)
+  bool _isSaved = false; // zapis potwierdzony przez bazę
+  final ScrollController _aiScrollController = ScrollController();
 
   @override
   void initState() {
@@ -50,20 +57,18 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    _aiScrollController.dispose();
     super.dispose();
   }
 
+  // Odlicza czas na decyzję; gdy dojdzie do zera, scenariusz kończy się porażką
   void _startTimer() {
     _timer?.cancel();
-    setState(() {
-      _timeLeft = _decisionDuration;
-    });
+    setState(() => _timeLeft = _decisionDuration);
 
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (_timeLeft > 1) {
-        setState(() {
-          _timeLeft--;
-        });
+        setState(() => _timeLeft--);
       } else {
         _timer?.cancel();
         _onTimeOut();
@@ -72,234 +77,181 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
   }
 
   void _onTimeOut() {
-    if (!mounted || _isTerminalNode(_currentNode)) return;
+    if (!mounted || _isFinishing || _isTerminalNode(_currentNode)) return;
+    _isFinishing = true;
 
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('Czas minął! Wahanie doprowadziło do załamania parametrów.'),
+        content: Text('Czas minął! Zabrakło decyzji w krytycznym momencie.'),
         backgroundColor: Colors.red,
         duration: Duration(seconds: 2),
       ),
     );
 
-    _pathTaken.add('[CZAS MINĄŁ - BRAK REAKCJI]');
+    _pathTaken.add('[CZAS MINĄŁ - BRAK REAKCJI PRZEZ 30 SEKUND]');
+    _stepCorrect.add(false);
+    _errorSteps++;
+    _timedOut = true;
 
-    if (_currentChoices.isNotEmpty) {
-      _onChoiceSelected(_currentChoices.first, isTimeout: true);
-    }
+    // Przechodzimy od razu do końcowego węzła porażki
+    final failureNode = _nodes.firstWhere(
+      (n) => n['outcome'] == 'failure',
+      orElse: () => _currentNode!,
+    );
+
+    setState(() {
+      _currentNode = failureNode;
+      _currentChoices = [];
+    });
+
+    _finishScenario();
   }
 
   Future<void> _loadScenarioData() async {
     try {
-      final scenarioId = widget.scenario['id'];
+      final nodes = await DatabaseService.getScenarioNodes(widget.scenario['id'] as int);
+      final choices = await DatabaseService.getChoices(
+        nodes.map((n) => n['id'] as int).toList(),
+      );
 
-      final nodesResponse = await supabase
-          .from('scenario_nodes')
-          .select()
-          .eq('scenario_id', scenarioId);
-
-      final List<Map<String, dynamic>> nodes = List<Map<String, dynamic>>.from(nodesResponse);
-
-      final nodeIds = nodes.map((n) => n['id']).toList();
-      final choicesResponse = await supabase
-          .from('scenario_choices')
-          .select()
-          .filter('node_id', 'in', nodeIds);
-
-      final List<Map<String, dynamic>> choices = List<Map<String, dynamic>>.from(choicesResponse);
-
+      if (!mounted) return;
       setState(() {
         _nodes = nodes;
         _choices = choices;
-        nodes.sort((a, b) => (a['id'] as int).compareTo(b['id'] as int));
         _currentNode = nodes.isNotEmpty ? nodes.first : null;
         _prepareChoicesForCurrentNode();
         _isLoading = false;
       });
 
-      _startTimer();
+      if (_currentNode != null && !_isTerminalNode(_currentNode)) {
+        _startTimer();
+      }
     } catch (e) {
+      debugPrint('Błąd ładowania scenariusza: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Błąd ładowania scenariusza: $e')),
+          const SnackBar(content: Text('Nie udało się załadować scenariusza. Sprawdź internet.')),
         );
         Navigator.pop(context);
       }
     }
   }
 
+  // Węzeł końcowy = oznaczony jako końcowy albo bez żadnych wyborów
   bool _isTerminalNode(Map<String, dynamic>? node) {
     if (node == null) return false;
     if (node['is_terminal'] == true) return true;
-    final outgoing = _choices.where((c) => c['node_id'] == node['id']).toList();
-    return outgoing.isEmpty;
+    return !_choices.any((c) => c['node_id'] == node['id']);
   }
 
+  // wybory z aktualnego węzła, tasowane żeby poprawny nie był zawsze w tym samym miejscu
   void _prepareChoicesForCurrentNode() {
     if (_currentNode == null) return;
-
-    final choices = _choices
-        .where((c) => c['node_id'] == _currentNode!['id'])
-        .toList();
-
-    choices.shuffle();
-    _currentChoices = choices;
+    _currentChoices = _choices.where((c) => c['node_id'] == _currentNode!['id']).toList()
+      ..shuffle();
   }
 
-  bool _isOptimalChoice(int? nextNodeId) {
-    if (nextNodeId == null) return false;
-    final nextNode = _nodes.firstWhere((n) => n['id'] == nextNodeId, orElse: () => {});
-    final desc = (nextNode['description'] ?? '').toString().toLowerCase();
-
-    if (desc.contains('rozcinając') ||
-        desc.contains('szkło') ||
-        desc.contains('wypił łyk') ||
-        desc.contains('potknąłeś') ||
-        desc.contains('zgon') ||
-        desc.contains('śmierć') ||
-        desc.contains('zbyt płytkich') ||
-        desc.contains('za wysoko') ||
-        desc.contains('martwicy') ||
-        desc.contains('amputacja')) {
-      return false;
-    }
-    return true;
-  }
-
-  void _onChoiceSelected(Map<String, dynamic> choice, {bool isTimeout = false}) {
+  void _onChoiceSelected(Map<String, dynamic> choice) {
+    if (_isFinishing || _isTerminalNode(_currentNode)) return;
     _timer?.cancel();
 
+    final bool correct = choice['is_optimal'] == true;
     _pathTaken.add(choice['action_text'] ?? '');
-    final nextNodeId = choice['next_node_id'] as int?;
-
-    if (!isTimeout && _isOptimalChoice(nextNodeId)) {
-      _accumulatedScore += 5;
-    }
-
-    if (nextNodeId == null) {
-      _finishScenario();
-      return;
-    }
+    _choiceIds.add(choice['id'] as int);
+    _stepCorrect.add(correct);
+    if (!correct) _errorSteps++;
 
     final nextNode = _nodes.firstWhere(
-          (node) => node['id'] == nextNodeId,
+      (node) => node['id'] == choice['next_node_id'],
       orElse: () => _currentNode!,
     );
+
+    final bool reachedEnd = _isTerminalNode(nextNode);
+    if (reachedEnd) _isFinishing = true;
 
     setState(() {
       _currentNode = nextNode;
       _prepareChoicesForCurrentNode();
     });
 
-    if (_isTerminalNode(nextNode)) {
+    if (reachedEnd) {
       _finishScenario();
     } else {
       _startTimer();
     }
   }
 
-  ScenarioResult _evaluateFinalResult(Map<String, dynamic>? node) {
-    if (node == null) return ScenarioResult.failure;
-    final desc = (node['description'] ?? '').toString().toLowerCase();
-
-    if (desc.contains('zgon') ||
-        desc.contains('śmierć') ||
-        desc.contains('nieodwracalnej') ||
-        desc.contains('uduszenia') ||
-        desc.contains('wykrwawienie')) {
-      return ScenarioResult.failure;
-    }
-
-    if (desc.contains('powikł') ||
-        desc.contains('ciężkim') ||
-        desc.contains('oiom') ||
-        desc.contains('stół operacyjny') ||
-        desc.contains('amputacja') ||
-        desc.contains('martwicy')) {
-      return ScenarioResult.complications;
-    }
-
-    return ScenarioResult.success;
-  }
-
   Future<void> _finishScenario() async {
     _timer?.cancel();
-
-    _result = _evaluateFinalResult(_currentNode);
-
-    if (_result == ScenarioResult.success) {
-      _finalScore = _accumulatedScore + 10;
-    } else if (_result == ScenarioResult.complications) {
-      _finalScore = (_accumulatedScore / 2).round().clamp(5, 12);
-    } else {
-      _finalScore = 0;
-    }
-
-    // Dodanie punktów do profilu
-    final user = supabase.auth.currentUser;
-    if (user != null && _finalScore > 0) {
-      try {
-        final profile = await supabase
-            .from('profiles')
-            .select('total_points')
-            .eq('id', user.id)
-            .maybeSingle();
-
-        final currentPoints = (profile?['total_points'] as int?) ?? 0;
-        await supabase.from('profiles').upsert({
-          'id': user.id,
-          'total_points': currentPoints + _finalScore,
-        });
-      } catch (e) {
-        debugPrint('Błąd dodawania punktów do profiles: $e');
-      }
-    }
-
-    // Generujemy raport AI i zapisujemy go do bazy
-    _requestAiAnalysisAndSave();
+    _result = _timedOut ? ScenarioResult.failure : resultFromOutcome(_currentNode?['outcome']);
+    _finalScore = scenarioScore(_result, _errorSteps);
+    await _requestAiAnalysisAndSave();
   }
 
+  // Prosi AI o raport, a potem zapisuje wynik w bazie (tylko gdy gracz jest zalogowany)
   Future<void> _requestAiAnalysisAndSave() async {
-    setState(() => _isLoadingAi = true);
+    if (_isLoadingAi || _pathTaken.isEmpty) return;
 
-    // 1. Pobieramy całkowicie niezależną analizę od instruktora AI (bez podpowiadania mu wyniku)
-    final feedback = await AiInstructorService.generateFeedback(
+    if (mounted) {
+      setState(() {
+        _isLoadingAi = true;
+        _hasAiError = false;
+      });
+    }
+
+    final feedback = await AiService.generateFeedback(
       scenarioTitle: widget.scenario['title'] ?? 'Symulacja wypadku',
       scenarioDescription: widget.scenario['description'] ?? '',
-      pathTaken: _pathTaken, // AI analizuje wyłącznie same decyzje gracza!
+      pathTaken: _pathTaken,
+      stepCorrect: _stepCorrect,
+      outcome: _outcomeLabel(),
     );
 
-    if (!mounted) return;
+    if (mounted) {
+      setState(() {
+        _aiFeedback = feedback ??
+            '**Nie udało się pobrać analizy AI**\n\nSprawdź połączenie z internetem i spróbuj ponownie.';
+        _hasAiError = feedback == null;
+        _isLoadingAi = false;
+      });
+    }
 
-    setState(() {
-      _aiFeedback = feedback;
-      _isLoadingAi = false;
-    });
+    // zapisujemy tylko raz, żeby ponowienie analizy AI nie dodało punktów drugi raz
+    if (_hasSavedInDb || DatabaseService.currentUser == null) return;
+    await _saveResult(feedback);
+  }
 
-    // 2. Zapis próby do bazy z raportem AI
-    final user = supabase.auth.currentUser;
-    if (user != null) {
-      try {
-        final bool isSuccess = (_result == ScenarioResult.success);
-
-        await supabase.from('user_scenario_attempts').insert({
-          'user_id': user.id,
-          'scenario_id': widget.scenario['id'],
-          'is_successful': isSuccess,
-          'path_taken': _pathTaken,
-          'ai_feedback': _aiFeedback,
-          'score': _finalScore,
+  Future<void> _saveResult(String? feedback) async {
+    _hasSavedInDb = true;
+    try {
+      final savedScore = await DatabaseService.saveScenarioResult(
+        scenarioId: widget.scenario['id'] as int,
+        choiceIds: _choiceIds,
+        timedOut: _timedOut,
+        aiFeedback: feedback,
+      );
+      if (mounted) {
+        setState(() {
+          _finalScore = savedScore;
+          _isSaved = true;
         });
-
-        if (mounted) {
-          setState(() {
-            _isSavedInDb = true;
-          });
-        }
-        debugPrint('Pomyślnie zapisano próbę scenariusza wraz z obiektywnym ai_feedback!');
-      } catch (e) {
-        debugPrint('Błąd zapisu do user_scenario_attempts: $e');
       }
+    } catch (e) {
+      debugPrint('Błąd zapisu wyniku scenariusza: $e');
+      _hasSavedInDb = false;
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Nie udało się zapisać wyniku. Sprawdź połączenie z internetem.'),
+          backgroundColor: Colors.red,
+          duration: const Duration(seconds: 10),
+          action: SnackBarAction(
+            label: 'PONÓW',
+            textColor: Colors.white,
+            onPressed: () => _saveResult(feedback),
+          ),
+        ),
+      );
     }
   }
 
@@ -377,17 +329,12 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
     );
   }
 
-  // WIDOK FINAŁOWY: Stały wynik u góry, wielkie przewijalne okno AI w środku, stały przycisk na dole
   Widget _buildFinalView() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 1. KARTA Z WYNIKIEM (GÓRA)
         _buildFinalResultCard(),
-
         const SizedBox(height: 12),
-
-        // 2. DUŻE, ELASTYCZNE OKNO RAPORTU AI (ZAJMUJE CAŁĄ WOLNĄ PRZESTRZEŃ I PRZEWIJA SIĘ)
         Expanded(
           child: Card(
             elevation: 3,
@@ -398,7 +345,6 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Nagłówek karty AI
                   Row(
                     children: [
                       Icon(Icons.smart_toy_rounded, color: Colors.blue.shade700, size: 26),
@@ -419,7 +365,7 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
                           height: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      else if (_isSavedInDb)
+                      else if (_isSaved)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                           decoration: BoxDecoration(
@@ -444,83 +390,83 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
                         ),
                     ],
                   ),
-
                   const Divider(height: 20),
-
-                  // Wnętrze karty z niezależnym, płynnym przewijaniem pionowym dla całego tekstu AI
                   Expanded(
-                    child: _isLoadingAi
+                    child: _isLoadingAi || _aiFeedback == null
                         ? const Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          CircularProgressIndicator(),
-                          SizedBox(height: 16),
-                          Text(
-                            'Instruktor AI analizuje Twoją akcję ratowniczą...',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: Colors.black87,
-                              fontStyle: FontStyle.italic,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                CircularProgressIndicator(),
+                                SizedBox(height: 16),
+                                Text(
+                                  'Instruktor AI analizuje Twoją akcję ratowniczą...',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    color: Colors.black87,
+                                    fontStyle: FontStyle.italic,
+                                  ),
+                                ),
+                                SizedBox(height: 4),
+                                Text(
+                                  'Weryfikacja decyzji pod kątem wytycznych ERC',
+                                  style: TextStyle(fontSize: 12, color: Colors.black45),
+                                ),
+                              ],
                             ),
-                          ),
-                          SizedBox(height: 4),
-                          Text(
-                            'Weryfikacja decyzji pod kątem wytycznych ERC',
-                            style: TextStyle(fontSize: 12, color: Colors.black45),
-                          ),
-                        ],
-                      ),
-                    )
-                        : _aiFeedback != null
-                        ? Scrollbar(
-                      thumbVisibility: true,
-                      child: SingleChildScrollView(
-                        physics: const BouncingScrollPhysics(),
-                        padding: const EdgeInsets.only(right: 6.0),
-                        child: MarkdownBody(
-                          data: _aiFeedback!,
-                          selectable: true,
-                          styleSheet: MarkdownStyleSheet(
-                            h3: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.blue.shade900,
+                          )
+                        : Scrollbar(
+                            controller: _aiScrollController,
+                            thumbVisibility: true,
+                            child: SingleChildScrollView(
+                              controller: _aiScrollController,
+                              physics: const BouncingScrollPhysics(),
+                              padding: const EdgeInsets.only(right: 6.0),
+                              child: Column(
+                                children: [
+                                  MarkdownBody(
+                                    data: _aiFeedback!,
+                                    selectable: true,
+                                    styleSheet: MarkdownStyleSheet(
+                                      h3: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.blue.shade900,
+                                      ),
+                                      p: const TextStyle(
+                                        fontSize: 14,
+                                        height: 1.5,
+                                        color: Colors.black87,
+                                      ),
+                                      listBullet: TextStyle(
+                                        color: Colors.blue.shade700,
+                                        fontSize: 15,
+                                      ),
+                                      strong: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.black,
+                                      ),
+                                    ),
+                                  ),
+                                  if (_hasAiError) ...[
+                                    const SizedBox(height: 12),
+                                    OutlinedButton.icon(
+                                      onPressed: _requestAiAnalysisAndSave,
+                                      icon: const Icon(Icons.refresh),
+                                      label: const Text('Ponów analizę AI'),
+                                    ),
+                                  ],
+                                ],
+                              ),
                             ),
-                            p: const TextStyle(
-                              fontSize: 14,
-                              height: 1.5,
-                              color: Colors.black87,
-                            ),
-                            listBullet: TextStyle(
-                              color: Colors.blue.shade700,
-                              fontSize: 15,
-                            ),
-                            strong: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: Colors.black,
-                            ),
-                          ),
-                        ),
-                      ),
-                    )
-                        : Center(
-                      child: TextButton.icon(
-                        onPressed: _requestAiAnalysisAndSave,
-                        icon: const Icon(Icons.refresh),
-                        label: const Text('Generuj raport AI ponownie'),
-                      ),
-                    ),
+                          )
                   ),
                 ],
               ),
             ),
           ),
         ),
-
         const SizedBox(height: 14),
-
-        // 3. STAŁY PRZYCISK ZAKOŃCZENIA NA SAMYM DOLE EKRANU
         ElevatedButton.icon(
           onPressed: () => Navigator.pop(context),
           style: ElevatedButton.styleFrom(
@@ -540,7 +486,6 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
     );
   }
 
-  // WIDOK W TRAKCIE ROZGRYWKI (OPIS + WYBORY)
   Widget _buildGameplayView() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -642,6 +587,31 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
     );
   }
 
+  // Jedno zdanie pod napisem wyniku. Celowo ogólne, bo do tego samego wyniku prowadzi
+  // wiele różnych ścieżek - konkretne błędy gracza omawia raport AI.
+  String _resultSubtitle() {
+    switch (_result) {
+      case ScenarioResult.success:
+        return 'Poszkodowany został uratowany.';
+      case ScenarioResult.complications:
+        return 'Poszkodowany przeżył, ale z poważnymi konsekwencjami zdrowotnymi.';
+      case ScenarioResult.failure:
+        return _timedOut
+            ? 'Zabrakło decyzji w wyznaczonym czasie. Poszkodowany nie przeżył.'
+            : 'Poszkodowany nie przeżył lub doznał nieodwracalnych obrażeń.';
+    }
+  }
+
+  // Wynik przekazywany do AI, np. "POWIKŁANIA - Poszkodowany przeżył, ale..."
+  String _outcomeLabel() {
+    const titles = {
+      ScenarioResult.success: 'SUKCES',
+      ScenarioResult.complications: 'POWIKŁANIA',
+      ScenarioResult.failure: 'PORAŻKA',
+    };
+    return '${titles[_result]} - ${_resultSubtitle()}';
+  }
+
   Color _getResultColor() {
     switch (_result) {
       case ScenarioResult.success:
@@ -656,7 +626,6 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
   Widget _buildFinalResultCard() {
     IconData icon;
     String title;
-    String subtitle;
     Color bgColor;
     Color textColor;
 
@@ -664,21 +633,18 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
       case ScenarioResult.success:
         icon = Icons.check_circle_rounded;
         title = 'SUKCES';
-        subtitle = 'Poszkodowany uratowany!';
         bgColor = Colors.green.shade50;
         textColor = Colors.green.shade900;
         break;
       case ScenarioResult.complications:
         icon = Icons.warning_rounded;
         title = 'POWIKŁANIA';
-        subtitle = 'Pacjent przeżył, ale z poważnymi obrażeniami.';
         bgColor = Colors.amber.shade50;
         textColor = Colors.amber.shade900;
         break;
       case ScenarioResult.failure:
         icon = Icons.cancel_rounded;
         title = 'PORAŻKA';
-        subtitle = 'Poszkodowany nie przeżył.';
         bgColor = Colors.red.shade50;
         textColor = Colors.red.shade900;
         break;
@@ -689,44 +655,49 @@ class _ScenarioPlayScreenState extends State<ScenarioPlayScreen> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       color: bgColor,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 24.0, horizontal: 20.0),
+        padding: const EdgeInsets.symmetric(vertical: 20.0, horizontal: 20.0),
         child: Column(
           children: [
-            Icon(icon, size: 70, color: textColor),
-            const SizedBox(height: 12),
+            Icon(icon, size: 60, color: textColor),
+            const SizedBox(height: 10),
             Text(
               title,
               style: TextStyle(
-                fontSize: 24,
+                fontSize: 22,
                 fontWeight: FontWeight.bold,
                 color: textColor,
                 letterSpacing: 1.0,
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             Text(
-              subtitle,
+              _resultSubtitle(),
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 14,
+                height: 1.35,
                 fontWeight: FontWeight.w600,
-                color: textColor.withOpacity(0.85),
+                color: textColor.withAlpha(215),
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 7),
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(20),
                 boxShadow: [
-                  BoxShadow(color: Colors.black.withOpacity(0.06), blurRadius: 6, offset: const Offset(0, 2))
+                  BoxShadow(
+                    color: Colors.black.withAlpha(15),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
+                  ),
                 ],
               ),
               child: Text(
                 _finalScore > 0 ? '+$_finalScore PKT' : '0 PKT',
                 style: TextStyle(
-                  fontSize: 20,
+                  fontSize: 19,
                   fontWeight: FontWeight.bold,
                   color: _finalScore > 0 ? textColor : Colors.red.shade800,
                 ),

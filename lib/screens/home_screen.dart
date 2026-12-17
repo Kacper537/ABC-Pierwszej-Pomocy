@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+// Ekran startowy: numer alarmowy, złota zasada i skróty do modułów.
 class HomeScreen extends StatelessWidget {
+  // Przełącza zakładkę w dolnym menu: 1 - nauka, 2 - quiz, 3 - scenariusze
   final Function(int) onNavigateToTab;
 
   const HomeScreen({super.key, required this.onNavigateToTab});
@@ -87,7 +89,7 @@ class HomeScreen extends StatelessWidget {
                       ),
                       SizedBox(height: 4),
                       Text(
-                        'Dobry ratownik to żywy ratownik! \nTwoje bezpieczeństwo jest zawsze na 1. miejscu. Martwy lub poszkodowany ratownik nikomu nie pomoże.',
+                        'Dobry ratownik to żywy ratownik! \nTwoje bezpieczeństwo jest zawsze na 1. miejscu.\nMartwy lub poszkodowany ratownik nikomu nie pomoże.',
                         style: TextStyle(fontSize: 13, color: Colors.black87),
                       ),
                     ],
@@ -105,7 +107,6 @@ class HomeScreen extends StatelessWidget {
         ),
         const SizedBox(height: 12),
 
-        // Skróty do modułów
         Row(
           children: [
             Expanded(
@@ -189,7 +190,7 @@ class HomeScreen extends StatelessWidget {
         decoration: BoxDecoration(
           color: bgColor,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: color.withOpacity(0.3)),
+          border: Border.all(color: color.withValues(alpha: 0.3)),
         ),
         child: Column(
           children: [

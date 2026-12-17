@@ -46,3 +46,12 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Eksport bazy danych (dane użytkowników, e-maile) - nie commitować
+lib/config/baza/
+
+# Klucze i lokalne pliki Supabase CLI - nie commitować
+.env
+.env.*
+supabase/.temp/
+supabase/.branches/

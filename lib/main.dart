@@ -6,10 +6,10 @@ import 'screens/main_navigation.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Inicjalizacja klienta bazy danych Supabase
+  // Połączenie z Supabase musi być gotowe przed pokazaniem pierwszego ekranu
   await Supabase.initialize(
     url: SupabaseConfig.url,
-    anonKey: SupabaseConfig.anonKey,
+    publishableKey: SupabaseConfig.anonKey,
   );
 
   runApp(const FirstAidApp());
@@ -30,9 +30,10 @@ class FirstAidApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
+      // W przeglądarce aplikacja ma szerokość telefonu (max 450 px), a boki są szare
       builder: (context, child) {
         return Container(
-          color: const Color(0xFFE2E8F0), // neutralne tło po bokach na desktopie
+          color: const Color(0xFFE2E8F0),
           alignment: Alignment.center,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 450),

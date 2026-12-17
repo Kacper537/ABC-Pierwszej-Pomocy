@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
-import '../config/supabase_config.dart';
+import '../services/database_service.dart';
 
+// Lista artykułów z bazy. Po kliknięciu otwiera się treść artykułu.
 class LearningScreen extends StatefulWidget {
   const LearningScreen({super.key});
 
@@ -15,20 +16,12 @@ class _LearningScreenState extends State<LearningScreen> {
   @override
   void initState() {
     super.initState();
-    _articlesFuture = _fetchArticles();
-  }
-
-  Future<List<Map<String, dynamic>>> _fetchArticles() async {
-    final res = await supabase
-        .from('learning_articles')
-        .select()
-        .order('id', ascending: true);
-    return List<Map<String, dynamic>>.from(res);
+    _articlesFuture = DatabaseService.getArticles();
   }
 
   void _retry() {
     setState(() {
-      _articlesFuture = _fetchArticles();
+      _articlesFuture = DatabaseService.getArticles();
     });
   }
 
@@ -126,6 +119,7 @@ class _LearningScreenState extends State<LearningScreen> {
   }
 }
 
+// Treść artykułu. Tekst w bazie jest zapisany w Markdown (nagłówki ##, pogrubienia **, listy).
 class ArticleDetailScreen extends StatelessWidget {
   final Map<String, dynamic> article;
 

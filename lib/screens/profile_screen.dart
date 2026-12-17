@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../config/supabase_config.dart';
+import '../logic/scoring.dart';
+import '../services/database_service.dart';
 
+// Profil: bez logowania formularz logowania/rejestracji, po zalogowaniu
+// stopień ratowniczy, punkty, statystyki i ostatnie raporty AI.
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
 
@@ -16,10 +19,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
 
-  bool _isSignUpMode = false;
+  bool _isSignUpMode = false; // false = logowanie, true = rejestracja
   bool _isLoading = false;
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
+  // statystyki zalogowanego użytkownika (pobierane ponownie przy odświeżeniu)
+  String? _cachedUserId;
+  Future<Map<String, dynamic>>? _userDataFuture;
 
   @override
   void dispose() {
@@ -37,6 +43,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return null;
   }
 
+  // Supabase zwraca błędy po angielsku, tłumaczymy najczęstsze
   String _translateAuthError(String raw) {
     final msg = raw.toLowerCase();
     if (msg.contains('invalid login credentials')) {
@@ -51,6 +58,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (msg.contains('rate limit') || msg.contains('too many requests')) {
       return 'Zbyt wiele prób. Odczekaj chwilę.';
     }
+    if (msg.contains('should be different')) {
+      return 'Nowe hasło musi się różnić od obecnego.';
+    }
+    if (msg.contains('password')) {
+      return 'Hasło jest za słabe. Użyj co najmniej 6 znaków.';
+    }
     return 'Wystąpił błąd autoryzacji. Spróbuj ponownie.';
   }
 
@@ -63,23 +76,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     try {
       if (_isSignUpMode) {
-        final res = await supabase.auth.signUp(email: email, password: password);
-        if (res.user != null) {
-          try {
-            await supabase.from('profiles').upsert({
-              'id': res.user!.id,
-              'username': email.split('@').first,
-              'total_points': 0,
-            });
-          } catch (_) {}
-        }
+        await DatabaseService.signUp(email, password);
+        // gdy w Supabase włączone jest potwierdzanie e-maila, po rejestracji nikt nie jest zalogowany
+        final needsConfirmation = DatabaseService.currentUser == null;
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Konto zostało pomyślnie utworzone!')),
+            SnackBar(
+              content: Text(needsConfirmation
+                  ? 'Konto utworzone. Potwierdź adres e-mail linkiem z wiadomości, a potem się zaloguj.'
+                  : 'Konto zostało pomyślnie utworzone!'),
+            ),
           );
         }
       } else {
-        await supabase.auth.signInWithPassword(email: email, password: password);
+        await DatabaseService.signIn(email, password);
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Zalogowano pomyślnie!')),
@@ -175,14 +185,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         dialogError = null;
                       });
                       try {
-                        // Najpierw sprawdzamy aktualne hasło, potem ustawiamy nowe
-                        await supabase.auth.signInWithPassword(
-                          email: user.email!,
-                          password: currentPass,
-                        );
-                        await supabase.auth.updateUser(
-                          UserAttributes(password: newPass),
-                        );
+                        await DatabaseService.changePassword(user.email!, currentPass, newPass);
                         if (ctx.mounted) Navigator.pop(ctx);
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
@@ -222,163 +225,90 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<void> _handleSignOut() async {
     setState(() => _isLoading = true);
-    await supabase.auth.signOut();
+    _cachedUserId = null;
+    _userDataFuture = null;
+    try {
+      await DatabaseService.signOut();
+    } catch (e) {
+      debugPrint('Błąd wylogowania: $e'); // sesja na urządzeniu i tak zostaje usunięta
+    }
     if (mounted) setState(() => _isLoading = false);
   }
 
   Future<Map<String, dynamic>> _fetchUserData(String userId) async {
-    int points = 0;
-    int quizzesCount = 0;
+    final points = await DatabaseService.getPoints(userId);
+    final quizzes = await DatabaseService.getQuizAttempts(userId);
+    final scenarios = await DatabaseService.getScenarioAttempts(userId);
+    final scenarioTitles = await DatabaseService.getScenarioTitles();
+
+    // Średni wynik quizów w procentach
     int quizAccuracy = 0;
-    int scenariosCount = 0;
+    if (quizzes.isNotEmpty) {
+      final sum = quizzes.fold<int>(
+        0,
+        (acc, q) => acc + quizPercent(q['score'] as int, q['total_questions'] as int),
+      );
+      quizAccuracy = (sum / quizzes.length).round();
+    }
+
+    // Średni wynik scenariuszy (30 pkt = 100%) i liczba zakończonych sukcesem
     int scenarioAccuracy = 0;
     int savedPatients = 0;
-    List<dynamic> recentScenarios = [];
-
-    // 1. Bezpieczne pobranie punktów z profiles
-    try {
-      final profile = await supabase
-          .from('profiles')
-          .select('total_points')
-          .eq('id', userId)
-          .maybeSingle();
-
-      points = (profile?['total_points'] as int?) ?? 0;
-    } catch (e) {
-      debugPrint('Błąd pobierania profiles: $e');
-    }
-
-    // 2. Bezpieczne pobranie quizów
-    try {
-      final quizAttempts = await supabase
-          .from('user_quiz_attempts')
-          .select('score, total_questions')
-          .eq('user_id', userId);
-
-      final quizList = quizAttempts as List<dynamic>;
-      quizzesCount = quizList.length;
-
-      if (quizList.isNotEmpty) {
-        double totalQuizPct = 0;
-        for (var a in quizList) {
-          final s = a['score'] as int? ?? 0;
-          final t = a['total_questions'] as int? ?? 1;
-          totalQuizPct += (s / t) * 100;
-        }
-        quizAccuracy = (totalQuizPct / quizList.length).round();
+    if (scenarios.isNotEmpty) {
+      int sum = 0;
+      for (final a in scenarios) {
+        if (a['is_successful'] == true) savedPatients++;
+        sum += quizPercent((a['score'] as int?) ?? 0, 30);
       }
-    } catch (e) {
-      debugPrint('Błąd pobierania user_quiz_attempts: $e');
-    }
-
-    // 3. Bezpieczne pobranie scenariuszy (bez wymagania kolumny created_at)
-    try {
-      final scenarioAttempts = await supabase
-          .from('user_scenario_attempts')
-          .select()
-          .eq('user_id', userId)
-          .order('id', ascending: false);
-
-      final scenarioList = scenarioAttempts as List<dynamic>;
-      scenariosCount = scenarioList.length;
-      recentScenarios = scenarioList.take(3).toList();
-
-      if (scenarioList.isNotEmpty) {
-        double totalScenarioPct = 0;
-        for (var a in scenarioList) {
-          // Obsługa obu wariantów kolumny (is_successful lub is_successfull)
-          final bool isSuccess = (a['is_successful'] == true) || (a['is_successfull'] == true);
-          if (isSuccess) savedPatients++;
-
-          final int sc = (a['score'] as int?) ?? (isSuccess ? 25 : 0);
-          final double pct = (sc / 30.0 * 100).clamp(0.0, 100.0);
-          totalScenarioPct += pct;
-        }
-        scenarioAccuracy = (totalScenarioPct / scenarioList.length).round();
-      }
-    } catch (e) {
-      debugPrint('Błąd pobierania user_scenario_attempts: $e');
+      scenarioAccuracy = (sum / scenarios.length).round();
     }
 
     return {
       'points': points,
-      'quizzesCount': quizzesCount,
+      'quizzesCount': quizzes.length,
       'quizAccuracy': quizAccuracy,
-      'scenariosCount': scenariosCount,
+      'scenariosCount': scenarios.length,
       'scenarioAccuracy': scenarioAccuracy,
       'savedPatients': savedPatients,
-      'recentScenarios': recentScenarios,
+      'recentScenarios': scenarios.take(3).toList(),
+      'scenarioTitles': scenarioTitles,
     };
   }
 
+  // Wygląd stopni 1-5 (progi punktowe są w logic/scoring.dart)
+  static final List<Map<String, dynamic>> _ranks = [
+    {'title': 'Obserwator', 'icon': Icons.visibility_rounded, 'color': Colors.indigo},
+    {'title': 'Udzielający Pierwszej Pomocy', 'icon': Icons.volunteer_activism_rounded, 'color': Colors.green},
+    {'title': 'Młodszy Ratownik', 'icon': Icons.health_and_safety_rounded, 'color': Colors.teal},
+    {'title': 'Kwalifikowany Ratownik (KPP)', 'icon': Icons.security_rounded, 'color': Colors.blueGrey},
+    {'title': 'Instruktor Ratownictwa Medycznego', 'icon': Icons.military_tech_rounded, 'color': Colors.amber},
+  ];
+
   Map<String, dynamic> _calculateRank(int points) {
-    if (points >= 2000) {
-      return {
-        'level': 5,
-        'title': 'Instruktor Ratownictwa Medycznego',
-        'icon': Icons.military_tech_rounded,
-        'gradient': [Colors.amber.shade700, Colors.red.shade900],
-        'badgeColor': Colors.amber.shade100,
-        'badgeTextColor': Colors.amber.shade900,
-        'progress': 1.0,
-        'next': 'Osiągnięto najwyższy stopień instruktorski!',
-      };
-    } else if (points >= 1000) {
-      final inLevel = points - 1000;
-      const span = 1000;
-      return {
-        'level': 4,
-        'title': 'Kwalifikowany Ratownik (KPP)',
-        'icon': Icons.security_rounded,
-        'gradient': [Colors.blueGrey.shade700, Colors.blueGrey.shade900],
-        'badgeColor': Colors.blueGrey.shade100,
-        'badgeTextColor': Colors.blueGrey.shade900,
-        'progress': inLevel / span,
-        'next': 'Brakuje ${2000 - points} pkt do stopnia Instruktora',
-      };
-    } else if (points >= 450) {
-      final inLevel = points - 450;
-      const span = 550;
-      return {
-        'level': 3,
-        'title': 'Młodszy Ratownik',
-        'icon': Icons.health_and_safety_rounded,
-        'gradient': [Colors.teal.shade600, Colors.teal.shade900],
-        'badgeColor': Colors.teal.shade100,
-        'badgeTextColor': Colors.teal.shade900,
-        'progress': inLevel / span,
-        'next': 'Brakuje ${1000 - points} pkt do Ratownika KPP',
-      };
-    } else if (points >= 150) {
-      final inLevel = points - 150;
-      const span = 300;
-      return {
-        'level': 2,
-        'title': 'Udzielający Pierwszej Pomocy',
-        'icon': Icons.volunteer_activism_rounded,
-        'gradient': [Colors.green.shade600, Colors.green.shade900],
-        'badgeColor': Colors.green.shade100,
-        'badgeTextColor': Colors.green.shade900,
-        'progress': inLevel / span,
-        'next': 'Brakuje ${450 - points} pkt do Młodszego Ratownika',
-      };
-    } else {
-      return {
-        'level': 1,
-        'title': 'Obserwator',
-        'icon': Icons.visibility_rounded,
-        'gradient': [Colors.indigo.shade500, Colors.indigo.shade900],
-        'badgeColor': Colors.indigo.shade100,
-        'badgeTextColor': Colors.indigo.shade900,
-        'progress': points / 150,
-        'next': 'Brakuje ${150 - points} pkt do Pierwszej Pomocy',
-      };
-    }
+    final level = rankLevel(points);
+    final rank = _ranks[level - 1];
+    final MaterialColor color = rank['color'];
+    final bool isMax = level == _ranks.length;
+
+    return {
+      'level': level,
+      'title': rank['title'],
+      'icon': rank['icon'],
+      'gradient': isMax
+          ? [Colors.amber.shade700, Colors.red.shade900]
+          : [color.shade600, color.shade900],
+      'badgeColor': color.shade100,
+      'badgeTextColor': color.shade900,
+      'progress': rankProgress(points),
+      'next': isMax
+          ? 'Osiągnięto najwyższy stopień instruktorski!'
+          : 'Brakuje ${rankThresholds[level] - points} pkt do stopnia: ${_ranks[level]['title']}',
+    };
   }
 
   @override
   Widget build(BuildContext context) {
-    final currentUser = supabase.auth.currentUser;
+    final currentUser = DatabaseService.currentUser;
 
     if (currentUser != null) {
       return _buildLoggedInView(currentUser);
@@ -388,11 +318,35 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _buildLoggedInView(User user) {
+    // Statystyki pobieramy raz, a nie przy każdym przerysowaniu ekranu
+    if (_cachedUserId != user.id || _userDataFuture == null) {
+      _cachedUserId = user.id;
+      _userDataFuture = _fetchUserData(user.id);
+    }
+
     return FutureBuilder<Map<String, dynamic>>(
-      future: _fetchUserData(user.id),
+      future: _userDataFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          debugPrint('Błąd ładowania profilu: ${snapshot.error}');
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Nie udało się pobrać statystyk. Sprawdź połączenie z internetem.'),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  onPressed: () => setState(() => _userDataFuture = null),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Spróbuj ponownie'),
+                ),
+                TextButton(onPressed: _handleSignOut, child: const Text('Wyloguj się')),
+              ],
+            ),
+          );
         }
 
         final int points = snapshot.data?['points'] ?? 0;
@@ -406,12 +360,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
         final rank = _calculateRank(points);
 
         return RefreshIndicator(
-          onRefresh: () async => setState(() {}),
+          onRefresh: () async => setState(() => _userDataFuture = null),
           child: ListView(
             padding: const EdgeInsets.all(16),
             physics: const AlwaysScrollableScrollPhysics(),
             children: [
-              // 1. KARTA STOPNIA RATOWNICZEGO (ODZNAKA)
+              // Karta stopnia z paskiem postępu do następnego
               Container(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
@@ -422,7 +376,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   borderRadius: BorderRadius.circular(22),
                   boxShadow: [
                     BoxShadow(
-                      color: (rank['gradient'][0] as Color).withOpacity(0.35),
+                      color: (rank['gradient'][0] as Color).withValues(alpha: 0.35),
                       blurRadius: 14,
                       offset: const Offset(0, 6),
                     ),
@@ -454,7 +408,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                             decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.15),
+                              color: Colors.white.withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: const Text(
@@ -473,8 +427,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: Colors.white.withOpacity(0.15),
-                          border: Border.all(color: Colors.white.withOpacity(0.3), width: 2),
+                          color: Colors.white.withValues(alpha: 0.15),
+                          border: Border.all(color: Colors.white.withValues(alpha: 0.3), width: 2),
                         ),
                         child: Icon(rank['icon'] as IconData, size: 48, color: Colors.white),
                       ),
@@ -498,7 +452,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         borderRadius: BorderRadius.circular(8),
                         child: LinearProgressIndicator(
                           value: (rank['progress'] as double).clamp(0.0, 1.0),
-                          backgroundColor: Colors.white.withOpacity(0.2),
+                          backgroundColor: Colors.white.withValues(alpha: 0.2),
                           color: Colors.white,
                           minHeight: 8,
                         ),
@@ -520,7 +474,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
               const SizedBox(height: 18),
 
-              // 2. WYRÓŻNIONY, DUŻY KAFEL ZEBRANYCH PUNKTÓW (CENTRALNY BANER)
+              // Suma punktów
               Container(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
@@ -531,7 +485,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   borderRadius: BorderRadius.circular(20),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.amber.shade800.withOpacity(0.3),
+                      color: Colors.amber.shade800.withValues(alpha: 0.3),
                       blurRadius: 10,
                       offset: const Offset(0, 4),
                     ),
@@ -543,7 +497,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.2),
+                        color: Colors.white.withValues(alpha: 0.2),
                         shape: BoxShape.circle,
                       ),
                       child: const Icon(Icons.stars_rounded, color: Colors.white, size: 36),
@@ -581,7 +535,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
               const SizedBox(height: 18),
 
-              // 3. STATYSTYKI SZCZEGÓŁOWE: SIATKA 2x2
+              // Statystyki 2x2
               Row(
                 children: [
                   Expanded(
@@ -638,7 +592,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
               const SizedBox(height: 24),
 
-              // 4. HISTORIA OSTATNICH RAPORTÓW AI
+              // 3 ostatnie scenariusze z raportem AI
               if (recentScenarios.isNotEmpty) ...[
                 Row(
                   children: [
@@ -652,8 +606,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
                 const SizedBox(height: 10),
                 ...recentScenarios.map((attempt) {
-                  final bool isSuccess = (attempt['is_successful'] == true) || (attempt['is_successfull'] == true);
+                  final bool isSuccess = attempt['is_successful'] == true;
                   final String? feedback = attempt['ai_feedback'];
+
+                final Map<int, String> scenarioTitles =
+                (snapshot.data?['scenarioTitles'] as Map<int, String>?) ?? {};
+                final String sTitle = scenarioTitles[attempt['scenario_id']] ?? '';
+                final int sScore = (attempt['score'] as int?) ?? 0;
 
                   return Card(
                     elevation: 1,
@@ -668,7 +627,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                       ),
                       title: Text(
-                        isSuccess ? 'Akcja zakończona sukcesem' : 'Akcja z powikłaniami / błędem',
+                        sTitle.isNotEmpty
+                            ? '$sTitle ($sScore/30 pkt)'
+                            : (isSuccess ? 'Akcja zakończona sukcesem' : 'Akcja z powikłaniami / błędem'),
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                       ),
                       subtitle: const Text('Dotknij, aby rozwinąć uwagi instruktora AI', style: TextStyle(fontSize: 12)),
@@ -705,7 +666,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             const SizedBox(height: 10),
 
-              // 5. PRZYCISK WYLOGOWANIA
               OutlinedButton.icon(
                 onPressed: _isLoading ? null : _handleSignOut,
                 style: OutlinedButton.styleFrom(
@@ -810,7 +770,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 keyboardType: TextInputType.emailAddress,
                 validator: _validateEmail,
                 decoration: InputDecoration(
-                  labelText: 'Adres E-mail',
+                  labelText: 'Adres e-mail',
                   prefixIcon: const Icon(Icons.email_outlined),
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                 ),

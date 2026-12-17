@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
-import '../config/supabase_config.dart';
+import '../services/database_service.dart';
 import 'quiz_play_screen.dart';
 
+// Wybór quizu: mieszany (ze wszystkich pytań) albo z jednej kategorii.
 class QuizScreen extends StatefulWidget {
   const QuizScreen({super.key});
 
@@ -12,16 +13,17 @@ class QuizScreen extends StatefulWidget {
 class _QuizScreenState extends State<QuizScreen> {
   late Future<List<String>> _categoriesFuture;
 
-  // Logiczna kolejność kategorii ratowniczych
-  static const List<String> _preferredOrder = [
-    'Bezpieczeństwo i ocena',
-    'RKO i AED',
-    'Zadławienia i drogi oddechowe',
-    'Pozycja boczna i przytomność',
-    'Krwotoki, rany i wstrząs',
-    'Stany nagłe internistyczne',
-    'Urazy, oparzenia i zatrucia',
-  ];
+  // Kategorie w kolejności wyświetlania, z ikoną i kolorem kafelka.
+  // Nazwy muszą być takie same jak w kolumnie questions.category.
+  static final Map<String, Map<String, dynamic>> _categoryStyles = {
+    'Bezpieczeństwo i ocena': {'icon': Icons.shield_outlined, 'color': Colors.indigo},
+    'RKO i AED': {'icon': Icons.favorite_rounded, 'color': Colors.red},
+    'Zadławienia i drogi oddechowe': {'icon': Icons.air_rounded, 'color': Colors.lightBlue},
+    'Pozycja boczna i przytomność': {'icon': Icons.airline_seat_flat_rounded, 'color': Colors.teal},
+    'Krwotoki, rany i wstrząs': {'icon': Icons.bloodtype_rounded, 'color': Colors.deepOrange},
+    'Stany nagłe internistyczne': {'icon': Icons.monitor_heart_rounded, 'color': Colors.purple},
+    'Urazy, oparzenia i zatrucia': {'icon': Icons.healing_rounded, 'color': Colors.amber},
+  };
 
   @override
   void initState() {
@@ -29,29 +31,12 @@ class _QuizScreenState extends State<QuizScreen> {
     _categoriesFuture = _fetchCategories();
   }
 
+  // Kategorie z bazy w kolejności z _categoryStyles. Nowe, nieznane kategorie trafiają na koniec.
   Future<List<String>> _fetchCategories() async {
-    final response = await supabase.from('questions').select('category');
-    final List<dynamic> rows = response as List<dynamic>;
-
-    final Set<String> categories = {};
-    for (final row in rows) {
-      final raw = (row['category'] as String?)?.trim();
-      if (raw != null && raw.isNotEmpty) {
-        categories.add(raw);
-      }
-    }
-
-    final List<String> sorted = categories.toList()
-      ..sort((a, b) {
-        final idxA = _preferredOrder.indexOf(a);
-        final idxB = _preferredOrder.indexOf(b);
-        if (idxA != -1 && idxB != -1) return idxA.compareTo(idxB);
-        if (idxA != -1) return -1;
-        if (idxB != -1) return 1;
-        return a.compareTo(b);
-      });
-
-    return sorted;
+    final fromDb = await DatabaseService.getCategories();
+    final known = _categoryStyles.keys.where(fromDb.contains);
+    final other = fromDb.where((c) => !_categoryStyles.containsKey(c));
+    return [...known, ...other];
   }
 
   void _refreshCategories() {
@@ -64,65 +49,9 @@ class _QuizScreenState extends State<QuizScreen> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => QuizPlayScreen(
-          questionsLimit: 15,
-          category: category,
-        ),
+        builder: (context) => QuizPlayScreen(category: category),
       ),
     );
-  }
-
-  ({IconData icon, Color color, Color bgColor}) _styleForCategory(String name) {
-    switch (name) {
-      case 'Bezpieczeństwo i ocena':
-        return (
-          icon: Icons.shield_outlined,
-          color: Colors.indigo.shade700,
-          bgColor: Colors.indigo.shade50,
-        );
-      case 'RKO i AED':
-        return (
-          icon: Icons.favorite_rounded,
-          color: Colors.red.shade700,
-          bgColor: Colors.red.shade50,
-        );
-      case 'Zadławienia i drogi oddechowe':
-        return (
-          icon: Icons.air_rounded,
-          color: Colors.lightBlue.shade700,
-          bgColor: Colors.lightBlue.shade50,
-        );
-      case 'Pozycja boczna i przytomność':
-        return (
-          icon: Icons.airline_seat_flat_rounded,
-          color: Colors.teal.shade700,
-          bgColor: Colors.teal.shade50,
-        );
-      case 'Krwotoki, rany i wstrząs':
-        return (
-          icon: Icons.bloodtype_rounded,
-          color: Colors.deepOrange.shade700,
-          bgColor: Colors.deepOrange.shade50,
-        );
-      case 'Stany nagłe internistyczne':
-        return (
-          icon: Icons.monitor_heart_rounded,
-          color: Colors.purple.shade700,
-          bgColor: Colors.purple.shade50,
-        );
-      case 'Urazy, oparzenia i zatrucia':
-        return (
-          icon: Icons.healing_rounded,
-          color: Colors.amber.shade800,
-          bgColor: Colors.amber.shade50,
-        );
-      default:
-        return (
-          icon: Icons.quiz_outlined,
-          color: Colors.blueGrey.shade700,
-          bgColor: Colors.blueGrey.shade50,
-        );
-    }
   }
 
   @override
@@ -132,7 +61,7 @@ class _QuizScreenState extends State<QuizScreen> {
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          // 1. Główna karta — Quiz mieszany z całej puli
+          // Quiz mieszany
           Container(
             decoration: BoxDecoration(
               gradient: LinearGradient(
@@ -222,7 +151,6 @@ class _QuizScreenState extends State<QuizScreen> {
 
           const SizedBox(height: 24),
 
-          // 2. Nagłówek sekcji kategorii
           const Row(
             children: [
               Icon(Icons.category_outlined, size: 20, color: Colors.black87),
@@ -240,7 +168,7 @@ class _QuizScreenState extends State<QuizScreen> {
           ),
           const SizedBox(height: 12),
 
-          // 3. Dynamiczna lista kategorii z Supabase
+          // Lista kategorii pobrana z bazy
           FutureBuilder<List<String>>(
             future: _categoriesFuture,
             builder: (context, snapshot) {
@@ -291,7 +219,9 @@ class _QuizScreenState extends State<QuizScreen> {
 
               return Column(
                 children: categories.map((name) {
-                  final style = _styleForCategory(name);
+                  final style = _categoryStyles[name] ??
+                      {'icon': Icons.quiz_outlined, 'color': Colors.blueGrey};
+                  final MaterialColor color = style['color'];
 
                   return Card(
                     elevation: 1.5,
@@ -308,10 +238,10 @@ class _QuizScreenState extends State<QuizScreen> {
                         width: 46,
                         height: 46,
                         decoration: BoxDecoration(
-                          color: style.bgColor,
+                          color: color.shade50,
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: Icon(style.icon, color: style.color, size: 26),
+                        child: Icon(style['icon'], color: color.shade700, size: 26),
                       ),
                       title: Text(
                         name,
@@ -322,7 +252,7 @@ class _QuizScreenState extends State<QuizScreen> {
                       ),
                       trailing: Icon(
                         Icons.play_circle_fill_rounded,
-                        color: style.color,
+                        color: color.shade700,
                         size: 30,
                       ),
                       onTap: () => _startQuiz(category: name),

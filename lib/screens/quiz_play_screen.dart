@@ -1,16 +1,14 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import '../config/supabase_config.dart';
+import '../logic/scoring.dart';
+import '../services/database_service.dart';
 
+// Rozgrywka quizu: 15 losowych pytań (z kategorii albo ze wszystkich), 30 s na odpowiedź.
+// Po odpowiedzi widać poprawną odpowiedź i wyjaśnienie, na końcu wynik zapisuje baza.
 class QuizPlayScreen extends StatefulWidget {
-  final int questionsLimit;
-  final String? category;
+  final String? category; // null = quiz mieszany
 
-  const QuizPlayScreen({
-    super.key,
-    this.questionsLimit = 15,
-    this.category,
-  });
+  const QuizPlayScreen({super.key, this.category});
 
   @override
   State<QuizPlayScreen> createState() => _QuizPlayScreenState();
@@ -21,11 +19,14 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
   List<Map<String, dynamic>> _questions = [];
   int _currentIndex = 0;
   int _score = 0;
+  final List<int> _answerIds = []; // id wybranych odpowiedzi, poprawność sprawdza baza
 
   int? _selectedAnswerId;
   bool _hasAnswered = false;
+  bool _isFinishing = false;
 
-  static const int _questionDuration = 30;
+  static const int _questionCount = 15;
+  static const int _questionDuration = 30; // sekundy na odpowiedź
   int _timeLeft = _questionDuration;
   Timer? _timer;
 
@@ -41,6 +42,7 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
     super.dispose();
   }
 
+  // Odlicza czas na pytanie co sekundę; po 30 s pytanie liczy się jako bez odpowiedzi
   void _startTimer() {
     _timer?.cancel();
     setState(() {
@@ -70,18 +72,9 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
 
   Future<void> _loadQuizData() async {
     try {
-      final response = widget.category != null
-          ? await supabase
-              .from('questions')
-              .select('*, answers(*)')
-              .eq('category', widget.category!)
-          : await supabase.from('questions').select('*, answers(*)');
-
-      final List<Map<String, dynamic>> data =
-          List<Map<String, dynamic>>.from(response);
-
+      final data = await DatabaseService.getQuestions(category: widget.category);
       data.shuffle();
-      final selectedQuestions = data.take(widget.questionsLimit).toList();
+      final selectedQuestions = data.take(_questionCount).toList();
 
       for (var q in selectedQuestions) {
         if (q['answers'] != null) {
@@ -101,7 +94,7 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Błąd ładowania quizu: $e')),
+          const SnackBar(content: Text('Nie udało się załadować quizu. Sprawdź połączenie z internetem.')),
         );
         Navigator.pop(context);
       }
@@ -116,6 +109,7 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
 
     setState(() {
       _selectedAnswerId = answer['id'];
+      _answerIds.add(answer['id'] as int);
       _hasAnswered = true;
       if (isCorrect) {
         _score++;
@@ -137,45 +131,37 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
   }
 
   Future<void> _finishQuiz() async {
+    if (_isFinishing) return;
+    setState(() => _isFinishing = true);
     _timer?.cancel();
-    final user = supabase.auth.currentUser;
 
-    if (user != null) {
+    bool saveFailed = false;
+    if (DatabaseService.currentUser != null) {
       try {
-        await supabase.from('user_quiz_attempts').insert({
-          'user_id': user.id,
-          'score': _score,
-          'total_questions': _questions.length,
-        });
+        await DatabaseService.saveQuizResult(_answerIds, _questions.length);
       } catch (e) {
-        debugPrint('Błąd zapisu podejścia quizu: $e');
-      }
-
-      try {
-        final profile = await supabase
-            .from('profiles')
-            .select('total_points')
-            .eq('id', user.id)
-            .maybeSingle();
-
-        final int currentPoints = (profile?['total_points'] as int?) ?? 0;
-        await supabase.from('profiles').upsert({
-          'id': user.id,
-          'total_points': currentPoints + _score,
-        });
-      } catch (e) {
-        debugPrint('Błąd aktualizacji punktów: $e');
+        debugPrint('Błąd zapisu wyniku quizu: $e');
+        saveFailed = true;
       }
     }
 
     if (!mounted) return;
+    setState(() => _isFinishing = false);
+    if (saveFailed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Nie udało się zapisać wyniku (brak połączenia). Punkty nie zostały dodane.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
     _showSummaryDialog();
   }
 
   void _showSummaryDialog() {
     final total = _questions.length;
-    final percentage = (total > 0) ? ((_score / total) * 100).round() : 0;
-    final bool isGoodScore = percentage >= 60; // 9/15 = 60%, sprawiedliwe dla każdej kategorii
+    final percentage = quizPercent(_score, total);
+    final bool isGoodScore = percentage >= 60; // zaliczone od 60%, czyli 9 z 15
     final Color resultColor =
         isGoodScore ? Colors.green.shade700 : Colors.red.shade700;
 
@@ -240,6 +226,7 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
                 _isLoading = true;
                 _currentIndex = 0;
                 _score = 0;
+                _answerIds.clear();
                 _hasAnswered = false;
                 _selectedAnswerId = null;
               });
@@ -453,7 +440,7 @@ class _QuizPlayScreenState extends State<QuizPlayScreen> {
               SafeArea(
                 top: false,
                 child: ElevatedButton(
-                  onPressed: _nextQuestion,
+                  onPressed: _isFinishing ? null : _nextQuestion,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.red.shade700,
                     foregroundColor: Colors.white,
